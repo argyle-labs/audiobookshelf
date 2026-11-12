@@ -458,6 +458,7 @@ mod tests {
             sequence: Some("2".into()),
             clear_series: false,
             asin: None,
+            clear_asin: false,
         }
     }
 

@@ -76,7 +76,7 @@ pub struct MetadataPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub series: Option<Vec<SeriesEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub asin: Option<String>,
+    pub asin: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

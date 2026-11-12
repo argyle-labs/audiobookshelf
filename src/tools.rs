@@ -146,8 +146,12 @@ pub struct UpdateArgs {
     #[serde(default)]
     pub clear_series: bool,
     /// Audible ASIN (or ISBN-10) the provider matches this item by.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "clear_asin")]
     pub asin: Option<String>,
+    /// Remove the item's ASIN.
+    #[arg(long)]
+    #[serde(default)]
+    pub clear_asin: bool,
 }
 
 #[orca_struct]
@@ -159,8 +163,16 @@ pub struct UpdateReport {
     pub title: Option<String>,
     pub authors: Option<Vec<String>>,
     pub series: Option<Vec<SeriesEntry>>,
-    pub asin: Option<String>,
+    pub asin: Option<Option<String>>,
     pub updated: bool,
+}
+
+fn normalize_asin(raw: &str) -> Result<String> {
+    let asin = raw.trim().to_ascii_uppercase();
+    if asin.len() != 10 || !asin.chars().all(|c| c.is_ascii_alphanumeric()) {
+        bail!("asin must be 10 alphanumeric characters, got {raw:?}");
+    }
+    Ok(asin)
 }
 
 pub fn build_patch(args: &UpdateArgs, before: &Item) -> Result<MetadataPatch> {
@@ -171,11 +183,15 @@ pub fn build_patch(args: &UpdateArgs, before: &Item) -> Result<MetadataPatch> {
     {
         bail!("author names must not be empty");
     }
-    if let Some(asin) = &args.asin {
-        if asin.is_empty() || !asin.chars().all(|c| c.is_ascii_alphanumeric()) {
-            bail!("invalid asin {asin:?}");
-        }
-    }
+    let asin = if args.clear_asin {
+        Some(None)
+    } else {
+        args.asin
+            .as_deref()
+            .map(normalize_asin)
+            .transpose()?
+            .map(Some)
+    };
     let series = if args.clear_series {
         Some(Vec::new())
     } else {
@@ -196,10 +212,13 @@ pub fn build_patch(args: &UpdateArgs, before: &Item) -> Result<MetadataPatch> {
             .filter(|a| *a != before.authors)
             .map(|a| a.into_iter().map(|name| NameOnly { name }).collect()),
         series: series.filter(|s| *s != before.series),
-        asin: args
-            .asin
-            .clone()
-            .filter(|a| before.asin.as_deref() != Some(a.as_str())),
+        asin: asin.filter(|new| {
+            let old = before.asin.as_deref();
+            match new {
+                Some(a) => !old.is_some_and(|o| o.eq_ignore_ascii_case(a)),
+                None => old.is_some(),
+            }
+        }),
     })
 }
 
@@ -516,6 +535,7 @@ mod tests {
             sequence: None,
             clear_series: false,
             asin: None,
+            clear_asin: false,
         }
     }
 
@@ -534,25 +554,56 @@ mod tests {
     }
 
     #[test]
-    fn asin_is_sent_only_when_it_differs() {
+    fn asin_is_trimmed_uppercased_and_sent_only_when_it_differs() {
         let mut a = args();
-        a.asin = Some("B074NBTRGL".into());
+        a.asin = Some(" b074nbtrgl ".into());
         assert_eq!(
-            build_patch(&a, &item()).unwrap().asin.as_deref(),
-            Some("B074NBTRGL")
+            build_patch(&a, &item()).unwrap().asin,
+            Some(Some("B074NBTRGL".into()))
         );
         let mut it = item();
         it.asin = Some("B074NBTRGL".into());
-        assert_eq!(build_patch(&a, &it).unwrap().asin, None);
+        assert_eq!(build_patch(&a, &it).unwrap(), MetadataPatch::default());
     }
 
     #[test]
     fn rejects_malformed_asin() {
-        for bad in ["", "B07 4", "B07/4"] {
+        for bad in ["", "B07 4", "B07/4", "A", "B074NBTRGLX", "B074NBTRG\u{e9}"] {
             let mut a = args();
             a.asin = Some(bad.into());
             assert!(build_patch(&a, &item()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn accepts_an_isbn10_with_a_trailing_x() {
+        let mut a = args();
+        a.asin = Some("080442957x".into());
+        assert_eq!(
+            build_patch(&a, &item()).unwrap().asin,
+            Some(Some("080442957X".into()))
+        );
+    }
+
+    #[test]
+    fn clear_asin_sends_null_only_when_one_is_set() {
+        let mut a = args();
+        a.clear_asin = true;
+        assert_eq!(build_patch(&a, &item()).unwrap(), MetadataPatch::default());
+        let mut it = item();
+        it.asin = Some("B074NBTRGL".into());
+        let patch = build_patch(&a, &it).unwrap();
+        assert_eq!(patch.asin, Some(None));
+        let v = plugin_toolkit::serde_json::to_value(patch).unwrap();
+        assert_eq!(v, json!({"asin": null}));
+    }
+
+    #[test]
+    fn asin_serializes_to_the_abs_media_shape() {
+        let mut a = args();
+        a.asin = Some("B074NBTRGL".into());
+        let v = plugin_toolkit::serde_json::to_value(build_patch(&a, &item()).unwrap()).unwrap();
+        assert_eq!(v, json!({"asin": "B074NBTRGL"}));
     }
 
     #[test]
