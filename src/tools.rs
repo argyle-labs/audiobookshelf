@@ -145,6 +145,9 @@ pub struct UpdateArgs {
     #[arg(long, conflicts_with = "series")]
     #[serde(default)]
     pub clear_series: bool,
+    /// Audible ASIN (or ISBN-10) the provider matches this item by.
+    #[arg(long)]
+    pub asin: Option<String>,
 }
 
 #[orca_struct]
@@ -156,6 +159,7 @@ pub struct UpdateReport {
     pub title: Option<String>,
     pub authors: Option<Vec<String>>,
     pub series: Option<Vec<SeriesEntry>>,
+    pub asin: Option<String>,
     pub updated: bool,
 }
 
@@ -166,6 +170,11 @@ pub fn build_patch(args: &UpdateArgs, before: &Item) -> Result<MetadataPatch> {
         .is_some_and(|a| a.iter().any(|n| n.trim().is_empty()))
     {
         bail!("author names must not be empty");
+    }
+    if let Some(asin) = &args.asin {
+        if asin.is_empty() || !asin.chars().all(|c| c.is_ascii_alphanumeric()) {
+            bail!("invalid asin {asin:?}");
+        }
     }
     let series = if args.clear_series {
         Some(Vec::new())
@@ -187,10 +196,14 @@ pub fn build_patch(args: &UpdateArgs, before: &Item) -> Result<MetadataPatch> {
             .filter(|a| *a != before.authors)
             .map(|a| a.into_iter().map(|name| NameOnly { name }).collect()),
         series: series.filter(|s| *s != before.series),
+        asin: args
+            .asin
+            .clone()
+            .filter(|a| before.asin.as_deref() != Some(a.as_str())),
     })
 }
 
-/// Update an item's title, authors, and series + sequence
+/// Update an item's title, authors, series + sequence, and ASIN
 /// (`PATCH /api/items/{id}/media`). Fields left out are untouched; fields
 /// already matching are not sent. `dryRun` returns the change without writing.
 #[orca_tool(
@@ -223,6 +236,7 @@ pub async fn update_item(abs: &Abs, args: UpdateArgs, dry_run: bool) -> Result<U
             .authors
             .map(|a| a.into_iter().map(|n| n.name).collect()),
         series: patch.series,
+        asin: patch.asin,
         updated,
     })
 }
@@ -501,6 +515,7 @@ mod tests {
             series: None,
             sequence: None,
             clear_series: false,
+            asin: None,
         }
     }
 
@@ -516,6 +531,28 @@ mod tests {
         let p = build_patch(&a, &item()).unwrap();
         assert_eq!(p.series.unwrap()[0].sequence.as_deref(), Some("2"));
         assert_eq!(p.title, None);
+    }
+
+    #[test]
+    fn asin_is_sent_only_when_it_differs() {
+        let mut a = args();
+        a.asin = Some("B074NBTRGL".into());
+        assert_eq!(
+            build_patch(&a, &item()).unwrap().asin.as_deref(),
+            Some("B074NBTRGL")
+        );
+        let mut it = item();
+        it.asin = Some("B074NBTRGL".into());
+        assert_eq!(build_patch(&a, &it).unwrap().asin, None);
+    }
+
+    #[test]
+    fn rejects_malformed_asin() {
+        for bad in ["", "B07 4", "B07/4"] {
+            let mut a = args();
+            a.asin = Some(bad.into());
+            assert!(build_patch(&a, &item()).is_err(), "{bad}");
+        }
     }
 
     #[test]
