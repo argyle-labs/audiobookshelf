@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
+use plugin_toolkit::media::sequence::{self, GapPolicy, GapStart, SeqNumber, SeriesSize};
 use plugin_toolkit::prelude::*;
 
 use crate::api::Item;
@@ -122,7 +123,6 @@ pub fn analyze(
         (None, None) => books[a].title.cmp(&books[b].title),
     });
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut covered: BTreeSet<i64> = BTreeSet::new();
     let mut sequences = Vec::new();
     let mut duplicates = Vec::new();
     let mut omnibus = Vec::new();
@@ -135,27 +135,38 @@ pub fn analyze(
             duplicates.push(key.clone());
         }
         sequences.push(key.clone());
-        match seq {
-            Seq::Number(v) if v.fract() == 0.0 && *v >= 0.0 && *v < GAP_MAX_NUMBER as f64 => {
-                covered.insert(*v as i64);
-            }
-            Seq::Range(a, b) if *a >= 0 && *b < GAP_MAX_NUMBER => {
-                covered.extend(*a..=*b);
+        if let Seq::Range(a, b) = seq {
+            if *a >= 0 && *b < GAP_MAX_NUMBER {
                 omnibus.push(key);
             }
-            _ => {}
         }
     }
-    let mut gaps: Vec<SeqRange> = Vec::new();
-    if let (Some(&first), Some(&last)) = (covered.first(), covered.last()) {
-        let lo = if first <= 5 { 1 } else { first };
-        for n in (lo..=last).filter(|n| !covered.contains(n)) {
-            match gaps.last_mut() {
-                Some(r) if r.to == n - 1 => r.to = n,
-                _ => gaps.push(SeqRange { from: n, to: n }),
-            }
-        }
-    }
+    let numbers: Vec<SeqNumber> = parsed
+        .iter()
+        .flatten()
+        .filter_map(|seq| match seq {
+            Seq::Number(v) => Some(SeqNumber::Fraction(*v)),
+            Seq::Range(a, b) => Some(SeqNumber::Whole(sequence::NumberRange { from: *a, to: *b })),
+            Seq::Other(_) => None,
+        })
+        .collect();
+    let policy = GapPolicy {
+        below: Some(GAP_MAX_NUMBER),
+        start: GapStart::FromOneWithin(5),
+        ..GapPolicy::default()
+    };
+    let size = SeriesSize {
+        entries: numbers.len(),
+        expected: None,
+    };
+    let gaps: Vec<SeqRange> = sequence::sequence_gaps(&numbers, size, &policy)
+        .missing
+        .into_iter()
+        .map(|r| SeqRange {
+            from: r.from,
+            to: r.to,
+        })
+        .collect();
     books = order.iter().map(|&i| books[i].clone()).collect();
     let unsequenced = books
         .iter()
