@@ -34,26 +34,31 @@ pub struct Failure {
 
 #[orca_struct(args)]
 pub struct EndpointArgs {
-    /// Registered audiobookshelf endpoint name.
+    #[orca(description = "Registered audiobookshelf endpoint name.")]
     #[arg(long)]
     pub name: String,
 }
 
-/// List libraries with media type and metadata provider.
-#[orca_tool(domain = "audiobookshelf", verb = "libraries.list", role = "read")]
+#[orca_tool(
+    id = "01a267f8-58ac-7def-a5a6-36d31f90e3a1",
+    domain = "audiobookshelf",
+    verb = "libraries.list",
+    role = "read",
+    description = "List libraries with media type and metadata provider."
+)]
 async fn audiobookshelf_libraries_list(args: EndpointArgs, _ctx: &ToolCtx) -> Result<Vec<Library>> {
     connect(&args.name).await?.libraries().await
 }
 
 #[orca_struct(args)]
 pub struct ScanArgs {
-    /// Registered audiobookshelf endpoint name.
+    #[orca(description = "Registered audiobookshelf endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Library id.
+    #[orca(description = "Library id.")]
     #[arg(long)]
     pub library_id: String,
-    /// Re-scan every file, not only changed ones.
+    #[orca(description = "Re-scan every file, not only changed ones.")]
     #[arg(long)]
     #[serde(default)]
     pub force: bool,
@@ -67,9 +72,9 @@ pub struct ScanReport {
     pub started: bool,
 }
 
-/// Start a library scan (`POST /api/libraries/{id}/scan`). The scan runs in
-/// the background on the server.
 #[orca_tool(
+    id = "01a267f8-58ac-71df-aa6e-23f993c0f97a",
+    description = "Start a library scan (`POST /api/libraries/{id}/scan`). The scan runs in the background on the server.",
     domain = "audiobookshelf",
     verb = "library.scan",
     role = "admin",
@@ -89,18 +94,21 @@ async fn audiobookshelf_library_scan(args: ScanArgs, _ctx: &ToolCtx) -> Result<S
 
 #[orca_struct(args)]
 pub struct ItemsArgs {
-    /// Registered audiobookshelf endpoint name.
+    #[orca(description = "Registered audiobookshelf endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Library id. Omitted, every book library.
+    #[orca(description = "Library id. Omitted, every book library.")]
     #[arg(long)]
     pub library_id: Option<String>,
 }
 
-/// List library items with title, authors, narrators, series + sequence, ASIN
-/// and ISBN. Omitting `library_id` covers every book library, which makes this
-/// the inventory read for ebook and audiobook parity.
-#[orca_tool(domain = "audiobookshelf", verb = "items.list", role = "read")]
+#[orca_tool(
+    id = "01a267f8-58ac-722b-b656-cf40269eb582",
+    domain = "audiobookshelf",
+    verb = "items.list",
+    role = "read",
+    description = "List library items with title, authors, narrators, series + sequence, ASIN and ISBN. Omitting `library_id` covers every book library, which makes this the inventory read for ebook and audiobook parity."
+)]
 async fn audiobookshelf_items_list(args: ItemsArgs, _ctx: &ToolCtx) -> Result<Vec<Item>> {
     let abs = connect(&args.name).await?;
     let mut out = Vec::new();
@@ -110,9 +118,13 @@ async fn audiobookshelf_items_list(args: ItemsArgs, _ctx: &ToolCtx) -> Result<Ve
     Ok(out)
 }
 
-/// List series per library with their book counts. Omitting `library_id`
-/// covers every book library.
-#[orca_tool(domain = "audiobookshelf", verb = "series.list", role = "read")]
+#[orca_tool(
+    id = "01a267f8-58ac-7414-b6b2-1228b4eb5aa2",
+    domain = "audiobookshelf",
+    verb = "series.list",
+    role = "read",
+    description = "List series per library with their book counts. Omitting `library_id` covers every book library."
+)]
 async fn audiobookshelf_series_list(args: ItemsArgs, _ctx: &ToolCtx) -> Result<Vec<Series>> {
     let abs = connect(&args.name).await?;
     let mut out = Vec::new();
@@ -124,31 +136,31 @@ async fn audiobookshelf_series_list(args: ItemsArgs, _ctx: &ToolCtx) -> Result<V
 
 #[orca_struct(args)]
 pub struct UpdateArgs {
-    /// Registered audiobookshelf endpoint name.
+    #[orca(description = "Registered audiobookshelf endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Library item id.
+    #[orca(description = "Library item id.")]
     #[arg(long)]
     pub item_id: String,
     #[arg(long)]
     pub title: Option<String>,
-    /// Replaces the author list. Comma-separated on the CLI.
+    #[orca(description = "Replaces the author list. Comma-separated on the CLI.")]
     #[arg(long, value_delimiter = ',')]
     pub authors: Option<Vec<String>>,
-    /// Series name. Replaces the item's series list with this one entry.
+    #[orca(description = "Series name. Replaces the item's series list with this one entry.")]
     #[arg(long)]
     pub series: Option<String>,
-    /// Sequence within `series`.
+    #[orca(description = "Sequence within `series`.")]
     #[arg(long, requires = "series")]
     pub sequence: Option<String>,
-    /// Remove every series from the item.
+    #[orca(description = "Remove every series from the item.")]
     #[arg(long, conflicts_with = "series")]
     #[serde(default)]
     pub clear_series: bool,
-    /// Audible ASIN (or ISBN-10) the provider matches this item by.
+    #[orca(description = "Audible ASIN (or ISBN-10) the provider matches this item by.")]
     #[arg(long, conflicts_with = "clear_asin")]
     pub asin: Option<String>,
-    /// Remove the item's ASIN.
+    #[orca(description = "Remove the item's ASIN.")]
     #[arg(long)]
     #[serde(default)]
     pub clear_asin: bool,
@@ -222,10 +234,9 @@ pub fn build_patch(args: &UpdateArgs, before: &Item) -> Result<MetadataPatch> {
     })
 }
 
-/// Update an item's title, authors, series + sequence, and ASIN
-/// (`PATCH /api/items/{id}/media`). Fields left out are untouched; fields
-/// already matching are not sent. `dryRun` returns the change without writing.
 #[orca_tool(
+    id = "01a267f8-58ac-74bf-a869-b5180c59e94b",
+    description = "Update an item's title, authors, series + sequence, and ASIN (`PATCH /api/items/{id}/media`). Fields left out are untouched; fields already matching are not sent. `dryRun` returns the change without writing.",
     domain = "audiobookshelf",
     verb = "item.update",
     role = "admin",
@@ -262,19 +273,19 @@ pub async fn update_item(abs: &Abs, args: UpdateArgs, dry_run: bool) -> Result<U
 
 #[orca_struct(args)]
 pub struct MatchArgs {
-    /// Registered audiobookshelf endpoint name.
+    #[orca(description = "Registered audiobookshelf endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Library item id, to match one item.
+    #[orca(description = "Library item id, to match one item.")]
     #[arg(long, conflicts_with = "library_id")]
     pub item_id: Option<String>,
-    /// Library id, to match every item in it.
+    #[orca(description = "Library id, to match every item in it.")]
     #[arg(long)]
     pub library_id: Option<String>,
-    /// Metadata provider. Omitted, the library's configured provider.
+    #[orca(description = "Metadata provider. Omitted, the library's configured provider.")]
     #[arg(long)]
     pub provider: Option<String>,
-    /// Overwrite existing details with the provider's (single item only).
+    #[orca(description = "Overwrite existing details with the provider's (single item only).")]
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     #[serde(default = "yes")]
     pub override_details: bool,
@@ -294,11 +305,9 @@ pub struct MatchReport {
     pub started: bool,
 }
 
-/// Match metadata against the provider (Audible by default) and apply it:
-/// one item (`POST /api/items/{id}/match`) or a whole library
-/// (`GET /api/libraries/{id}/matchall`, which runs in the background).
-/// Run `series.audit` first to see what would change.
 #[orca_tool(
+    id = "01a267f8-58ac-7db8-b8c0-151cf52b5428",
+    description = "Match metadata against the provider (Audible by default) and apply it: one item (`POST /api/items/{id}/match`) or a whole library (`GET /api/libraries/{id}/matchall`, which runs in the background). Run `series.audit` first to see what would change.",
     domain = "audiobookshelf",
     verb = "item.match",
     role = "admin",
@@ -344,20 +353,22 @@ async fn audiobookshelf_item_match(args: MatchArgs, _ctx: &ToolCtx) -> Result<Ma
 
 #[orca_struct(args)]
 pub struct AuditArgs {
-    /// Registered audiobookshelf endpoint name.
+    #[orca(description = "Registered audiobookshelf endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Library id. Omitted, every book library.
+    #[orca(description = "Library id. Omitted, every book library.")]
     #[arg(long)]
     pub library_id: Option<String>,
-    /// Audit only these item ids. Comma-separated on the CLI.
+    #[orca(description = "Audit only these item ids. Comma-separated on the CLI.")]
     #[arg(long, value_delimiter = ',')]
     #[serde(default)]
     pub item_ids: Vec<String>,
-    /// Stop after this many items (one provider lookup each). Default 50, max 500.
+    #[orca(
+        description = "Stop after this many items (one provider lookup each). Default 50, max 500."
+    )]
     #[arg(long)]
     pub limit: Option<usize>,
-    /// Include items the provider returned nothing for.
+    #[orca(description = "Include items the provider returned nothing for.")]
     #[arg(long)]
     #[serde(default)]
     pub include_unmatched: bool,
@@ -381,10 +392,13 @@ pub struct AuditReport {
     pub failed: Vec<Failure>,
 }
 
-/// Read-only series audit: look each item up with its library's metadata
-/// provider (`GET /api/search/books`, ASIN first) and report items whose
-/// series or sequence disagrees with the provider's. Writes nothing.
-#[orca_tool(domain = "audiobookshelf", verb = "series.audit", role = "read")]
+#[orca_tool(
+    id = "01a267f8-58ac-7349-83d3-d8a7fea40e51",
+    domain = "audiobookshelf",
+    verb = "series.audit",
+    role = "read",
+    description = "Read-only series audit: look each item up with its library's metadata provider (`GET /api/search/books`, ASIN first) and report items whose series or sequence disagrees with the provider's. Writes nothing."
+)]
 async fn audiobookshelf_series_audit(args: AuditArgs, _ctx: &ToolCtx) -> Result<AuditReport> {
     let abs = connect(&args.name).await?;
     let mut report = AuditReport {
@@ -423,21 +437,23 @@ async fn audiobookshelf_series_audit(args: AuditArgs, _ctx: &ToolCtx) -> Result<
 
 #[orca_struct(args)]
 pub struct GapsArgs {
-    /// Registered audiobookshelf endpoint name.
+    #[orca(description = "Registered audiobookshelf endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Library id. Omitted, every book library.
+    #[orca(description = "Library id. Omitted, every book library.")]
     #[arg(long)]
     pub library_id: Option<String>,
-    /// Only series with gaps, duplicates or unsequenced books.
+    #[orca(description = "Only series with gaps, duplicates or unsequenced books.")]
     #[arg(long)]
     #[serde(default)]
     pub findings_only: bool,
-    /// Skip this many series (after findings_only) before returning. Default 0.
+    #[orca(
+        description = "Skip this many series (after findings_only) before returning. Default 0."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub offset: usize,
-    /// Return at most this many series. Default 200, max 1000.
+    #[orca(description = "Return at most this many series. Default 200, max 1000.")]
     #[arg(long)]
     pub limit: Option<usize>,
 }
@@ -491,11 +507,13 @@ pub async fn series_gaps(abs: &Abs, args: &GapsArgs) -> Result<GapsReport> {
     })
 }
 
-/// Read-only sequence audit per series: missing integer sequences between 1
-/// (or the lowest, when past 5) and the highest, duplicate sequences, books
-/// with no sequence, and range sequences (`1-3`) as omnibus editions that
-/// cover their span. Decimal sequences are novellas, never gaps.
-#[orca_tool(domain = "audiobookshelf", verb = "series.gaps", role = "read")]
+#[orca_tool(
+    id = "01a267f8-58ac-7366-8225-e9f7cda3e67b",
+    domain = "audiobookshelf",
+    verb = "series.gaps",
+    role = "read",
+    description = "Read-only sequence audit per series: missing integer sequences between 1 (or the lowest, when past 5) and the highest, duplicate sequences, books with no sequence, and range sequences (`1-3`) as omnibus editions that cover their span. Decimal sequences are novellas, never gaps."
+)]
 async fn audiobookshelf_series_gaps(args: GapsArgs, _ctx: &ToolCtx) -> Result<GapsReport> {
     let abs = connect(&args.name).await?;
     series_gaps(&abs, &args).await
