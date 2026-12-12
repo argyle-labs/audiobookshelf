@@ -255,10 +255,10 @@ mod tests {
                         && h[1] == "Bearer tok"
                 });
                 assert!(auth, "missing bearer on {url}");
-                let raw: Vec<u8> = req["body"]
-                    .as_array()
-                    .map(|b| b.iter().map(|x| x.as_u64().unwrap() as u8).collect())
-                    .unwrap_or_default();
+                let raw: Vec<u8> =
+                    serde_json::from_value::<plugin_toolkit::abi::HttpRequest>(req.clone())
+                        .unwrap()
+                        .body;
                 let sent = serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
                 let path = url.trim_start_matches("http://abs.test").to_string();
                 log.lock()
@@ -266,7 +266,14 @@ mod tests {
                     .push((method.clone(), path.clone(), sent));
                 let (status, body) =
                     route(&method, &path).unwrap_or((404, "Not Found".to_string()));
-                Ok(json!({"status": status, "headers": [], "body": body.into_bytes()}).to_string())
+                Ok(
+                    plugin_toolkit::serde_json::to_string(&plugin_toolkit::abi::HttpResponse {
+                        status,
+                        headers: vec![],
+                        body: body.into_bytes(),
+                    })
+                    .unwrap(),
+                )
             }),
             body,
         );
@@ -568,7 +575,11 @@ mod tests {
             Box::new(move |cap: &str, _: &str| {
                 log.lock().unwrap().push(cap.to_string());
                 match cap {
-                    "secret.op" => Ok(json!({"value": null}).to_string()),
+                    "secret.op" => Ok(serde_json::to_string(&plugin_toolkit::abi::SecretReply {
+                        value: None,
+                        found: false,
+                    })
+                    .unwrap()),
                     _ => Err(format!("unexpected {cap}")),
                 }
             }),
