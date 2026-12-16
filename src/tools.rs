@@ -15,7 +15,14 @@ pub async fn connect(name: &str) -> Result<Abs> {
 
 async fn book_libraries(abs: &Abs, library_id: Option<&str>) -> Result<Vec<Library>> {
     if let Some(id) = library_id {
-        return Ok(vec![abs.library(id).await?]);
+        let lib = abs.library(id).await?;
+        if lib.media_type != "book" {
+            bail!(
+                "library {id} is a {} library, not a book library",
+                lib.media_type
+            );
+        }
+        return Ok(vec![lib]);
     }
     Ok(abs
         .libraries()
@@ -201,6 +208,12 @@ fn normalize_asin(raw: &str) -> Result<String> {
 pub fn build_patch(args: &UpdateArgs, before: &Item) -> Result<MetadataPatch> {
     let authors = replacement_names("author", &args.authors, args.clear_authors)?;
     let narrators = replacement_names("narrator", &args.narrators, args.clear_narrators)?;
+    if args.clear_series && args.series.is_some() {
+        bail!("pass series or clear_series, not both");
+    }
+    if args.clear_asin && args.asin.is_some() {
+        bail!("pass asin or clear_asin, not both");
+    }
     let series = if args.clear_series {
         Some(Vec::new())
     } else {
@@ -253,6 +266,9 @@ fn replacement_names(
     names: &Option<Vec<String>>,
     clear: bool,
 ) -> Result<Option<Vec<String>>> {
+    if clear && names.is_some() {
+        bail!("pass {kind}s or clear_{kind}s, not both");
+    }
     if clear {
         return Ok(Some(Vec::new()));
     }
@@ -266,12 +282,12 @@ fn replacement_names(
     Ok(Some(trimmed))
 }
 
+/// ABS matches series by lowercased name, so a case-only rename is not a change it applies.
 fn same_series(new: &[SeriesEntry], old: &[SeriesEntry]) -> bool {
     new.len() == old.len()
-        && new
-            .iter()
-            .zip(old)
-            .all(|(n, o)| n.name == o.name && n.sequence == o.sequence)
+        && new.iter().zip(old).all(|(n, o)| {
+            n.name.to_lowercase() == o.name.to_lowercase() && n.sequence == o.sequence
+        })
 }
 
 #[orca_tool(
@@ -402,14 +418,15 @@ pub struct PruneReport {
 }
 
 const HOST_PAGE: usize = 25;
+const HOST_PAGES: usize = 5;
 
 #[orca_tool(
     id = "01a267f8-58ac-7e82-a1f7-3d95c4b06e28",
-    description = "Remove series with zero books. Audiobookshelf has no series delete; it drops a series when its last book leaves it. So one healthy item with no series hosts the detach: one `PATCH /api/items/{id}/media` adds every empty series by name, a second restores its empty series list. The host's series end where they started, but its updatedAt changes and its metadata file is rewritten. Empty series whose name matches another series case-insensitively are skipped, since audiobookshelf resolves series by lowercased name. `removed` lists only ids the series list no longer returns. Empty series are invisible when the library hides single-book series or the token is tag/explicit-restricted; both are reported in `warnings`. Omitting `library_id` covers every book library. `dryRun` lists the empty series without writing.",
+    description = "Remove series with zero books. Audiobookshelf has no series delete; it drops a series when its last book leaves it. So one healthy item with no series hosts the detach: one `PATCH /api/items/{id}/media` adds every empty series by name, a second restores the host's series. The host's series end where they started, but its updatedAt changes and its metadata file is rewritten. The host is re-read before each PATCH; an edit to it landing between that read and the PATCH can still be overwritten. Empty series whose name matches another series case-insensitively are skipped, since audiobookshelf resolves series by lowercased name; so are nameless ones. `removed` lists only ids the series list no longer returns; `host_issues` reports any host the detach could not put back. Empty series are invisible when the library hides single-book series or the token is tag/explicit-restricted; both are reported in `warnings`. Omitting `library_id` covers every book library. `dryRun` lists the empty series without writing.",
     domain = "audiobookshelf",
     verb = "series.prune",
     role = "admin",
-    execute_gated = false,
+    execute_gated = true,
     dry_run_aware = true
 )]
 async fn audiobookshelf_series_prune(args: PruneArgs, ctx: &ToolCtx) -> Result<PruneReport> {
@@ -431,10 +448,14 @@ pub async fn prune_series(
         host_issues: Vec::new(),
         warnings: Vec::new(),
     };
-    if abs.token_is_restricted().await? {
-        report.warnings.push(
+    match abs.token_is_restricted().await {
+        Ok(true) => report.warnings.push(
             "token is limited by tag or explicit-content permissions; audiobookshelf hides empty series from it".into(),
-        );
+        ),
+        Ok(false) => {}
+        Err(e) => report.warnings.push(format!(
+            "could not read token permissions, so empty series may be hidden: {e:#}"
+        )),
     }
     for lib in book_libraries(abs, library_id).await? {
         if lib.hide_single_book_series {
@@ -448,6 +469,13 @@ pub async fn prune_series(
     Ok(report)
 }
 
+fn skip(report: &mut PruneReport, id: &str, why: String) {
+    report.skipped.push(Failure {
+        id: id.to_string(),
+        error: why,
+    });
+}
+
 async fn prune_library(abs: &Abs, lib: &Library, report: &mut PruneReport) -> Result<()> {
     let all = abs.series(&lib.id).await?;
     let empty: Vec<Series> = all.iter().filter(|s| s.book_count == 0).cloned().collect();
@@ -457,44 +485,44 @@ async fn prune_library(abs: &Abs, lib: &Library, report: &mut PruneReport) -> Re
     report.empty.extend(empty.iter().cloned());
     let mut prunable = Vec::new();
     for s in empty {
+        if s.name.trim().is_empty() {
+            skip(report, &s.id, "series has no name to detach by".into());
+            continue;
+        }
         let key = s.name.to_lowercase();
-        match all
-            .iter()
-            .find(|o| o.id != s.id && o.name.to_lowercase() == key)
-        {
-            Some(other) => report.skipped.push(Failure {
-                id: s.id,
-                error: format!("name collides with series {}", other.id),
-            }),
+        match all.iter().find(|o| o.id != s.id && o.name.to_lowercase() == key) {
+            // ABS resolves a name to one of the variants, so neither can be targeted.
+            Some(other) if other.book_count == 0 => skip(
+                report,
+                &s.id,
+                format!("empty case-variant of empty series {}; audiobookshelf cannot tell them apart by name", other.id),
+            ),
+            Some(other) => skip(report, &s.id, format!("name collides with series {}", other.id)),
             None => prunable.push(s),
         }
     }
     if report.dry_run || prunable.is_empty() {
         return Ok(());
     }
-    let host = abs
-        .items_page(&lib.id, HOST_PAGE)
-        .await?
-        .into_iter()
-        .find(|i| i.series.is_empty() && !i.is_missing && !i.is_invalid);
-    let Some(host) = host else {
+    let Some(host_id) = find_host(abs, &lib.id).await? else {
         report.failed.extend(prunable.into_iter().map(|s| Failure {
             id: s.id,
             error: "no healthy item without series to host the detach".into(),
         }));
         return Ok(());
     };
-    let host = abs.item(&host.id).await?;
+    let host = abs.item(&host_id).await?;
     prunable.retain(|s| {
         let collides = host
             .series
             .iter()
             .any(|h| h.name.to_lowercase() == s.name.to_lowercase());
         if collides {
-            report.skipped.push(Failure {
-                id: s.id.clone(),
-                error: format!("name collides with a series on host item {}", host.id),
-            });
+            skip(
+                report,
+                &s.id,
+                format!("name collides with a series on host item {}", host.id),
+            );
         }
         !collides
     });
@@ -521,47 +549,70 @@ async fn prune_library(abs: &Abs, lib: &Library, report: &mut PruneReport) -> Re
     Ok(())
 }
 
+async fn find_host(abs: &Abs, library_id: &str) -> Result<Option<String>> {
+    for page in 0..HOST_PAGES {
+        let items = abs.items_page(library_id, HOST_PAGE, page).await?;
+        let last = items.len() < HOST_PAGE;
+        if let Some(host) = items
+            .into_iter()
+            .find(|i| i.series.is_empty() && !i.is_missing && !i.is_invalid)
+        {
+            return Ok(Some(host.id));
+        }
+        if last {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+fn series_key(list: &[SeriesEntry]) -> std::collections::BTreeSet<(String, Option<String>)> {
+    list.iter()
+        .map(|s| (s.name.to_lowercase(), s.sequence.clone()))
+        .collect()
+}
+
+fn series_names(list: &[SeriesEntry]) -> Vec<&str> {
+    list.iter().map(|s| s.name.as_str()).collect()
+}
+
 async fn detach_series(abs: &Abs, host: &Item, prunable: &[Series], report: &mut PruneReport) {
+    let mut issue = |error: String| {
+        report.host_issues.push(Failure {
+            id: host.id.clone(),
+            error,
+        })
+    };
     let patch = |series| MetadataPatch {
         series: Some(series),
         ..Default::default()
     };
-    let mut with = host.series.clone();
-    with.extend(prunable.iter().map(|s| SeriesEntry {
+    let mut attached = host.series.clone();
+    attached.extend(prunable.iter().map(|s| SeriesEntry {
         id: None,
         name: s.name.clone(),
         sequence: None,
     }));
-    if let Err(e) = abs.update_metadata(&host.id, &patch(with.clone())).await {
-        report.host_issues.push(Failure {
-            id: host.id.clone(),
-            error: format!("attaching empty series failed: {e:#}"),
-        });
+    // A failed attach may still have landed (e.g. a timeout), so the host is always re-read.
+    if let Err(e) = abs
+        .update_metadata(&host.id, &patch(attached.clone()))
+        .await
+    {
+        issue(format!("attaching empty series failed: {e:#}"));
+    }
+    let now = match abs.item(&host.id).await {
+        Ok(now) => Some(series_key(&now.series)),
+        Err(e) => {
+            issue(format!("re-reading host before restore failed: {e:#}"));
+            None
+        }
+    };
+    if now.as_ref() == Some(&series_key(&host.series)) {
         return;
     }
-    let names = |list: &[SeriesEntry]| -> std::collections::BTreeSet<String> {
-        list.iter().map(|s| s.name.to_lowercase()).collect()
-    };
-    match abs.item(&host.id).await {
-        Ok(now) if names(&now.series) != names(&with) => {
-            report.host_issues.push(Failure {
-                id: host.id.clone(),
-                error: format!(
-                    "series changed during prune; left as {:?}",
-                    now.series.iter().map(|s| &s.name).collect::<Vec<_>>()
-                ),
-            });
-            return;
-        }
-        Ok(_) => {}
-        Err(e) => {
-            report.host_issues.push(Failure {
-                id: host.id.clone(),
-                error: format!(
-                    "re-reading before restore failed, left with series {:?}: {e:#}",
-                    names(&with)
-                ),
-            });
+    if let Some(now) = &now {
+        if *now != series_key(&attached) {
+            issue(format!("series changed during prune; left as {now:?}"));
             return;
         }
     }
@@ -571,14 +622,11 @@ async fn detach_series(abs: &Abs, host: &Item, prunable: &[Series], report: &mut
         Err(_) => abs.update_metadata(&host.id, &restore).await.map(|_| ()),
     };
     if let Err(e) = restored {
-        report.host_issues.push(Failure {
-            id: host.id.clone(),
-            error: format!(
-                "host item {} left with series {:?}: {e:#}",
-                host.id,
-                prunable.iter().map(|s| &s.name).collect::<Vec<_>>()
-            ),
-        });
+        issue(format!(
+            "host item {} left with series {:?}: {e:#}",
+            host.id,
+            series_names(&attached)
+        ));
     }
 }
 
@@ -990,6 +1038,29 @@ mod tests {
     }
 
     #[test]
+    fn clear_with_a_value_is_rejected() {
+        let mut a = args();
+        a.clear_narrators = true;
+        a.narrators = Some(vec!["N".into()]);
+        assert!(build_patch(&a, &item()).is_err());
+        let mut a = args();
+        a.clear_series = true;
+        a.series = Some(vec!["S".into()]);
+        assert!(build_patch(&a, &item()).is_err());
+        let mut a = args();
+        a.clear_asin = true;
+        a.asin = Some("B074NBTRGL".into());
+        assert!(build_patch(&a, &item()).is_err());
+    }
+
+    #[test]
+    fn case_only_series_rename_is_not_sent() {
+        let mut a = args();
+        a.series = Some(vec!["DUNE #1".into()]);
+        assert_eq!(build_patch(&a, &item()).unwrap().series, None);
+    }
+
+    #[test]
     fn duplicate_series_entries_are_rejected() {
         let mut a = args();
         a.series = Some(vec!["Dune #1".into(), "dune #2".into()]);
@@ -1054,6 +1125,7 @@ mod tests {
         assert!(gated.contains(&"audiobookshelf.library.scan"));
         assert!(gated.contains(&"audiobookshelf.item.match"));
         assert!(gated.contains(&"audiobookshelf.item.delete"));
+        assert!(gated.contains(&"audiobookshelf.series.prune"));
         assert!(!gated.contains(&"audiobookshelf.item.update"));
     }
 }

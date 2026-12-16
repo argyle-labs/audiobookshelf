@@ -557,7 +557,10 @@ mod tests {
         restricted: bool,
         no_host: bool,
         collision: bool,
+        case_pair: bool,
+        attach_fails: bool,
         restore_fails: bool,
+        me_fails: bool,
     }
 
     fn prune_routes(case: PruneCase) -> impl Fn(&str, &str) -> Option<(u16, String)> {
@@ -567,6 +570,7 @@ mod tests {
             let attached = patches.load(SeqCst) == 1;
             let detached = patches.load(SeqCst) >= 2 && !case.restore_fails;
             let body = match (method, path) {
+                ("GET", "/api/me") if case.me_fails => return Some((500, "boom".into())),
                 ("GET", "/api/me") => json!({"type": "user", "permissions": {
                     "accessAllTags": !case.restricted, "accessExplicitContent": true
                 }}),
@@ -577,6 +581,9 @@ mod tests {
                         vec![json!({"id": "ser_full", "name": "Dune", "books": [{}]})];
                     if !detached {
                         results.push(json!({"id": "ser_empty", "name": "Heorot", "books": []}));
+                    }
+                    if case.case_pair {
+                        results.push(json!({"id": "ser_lower", "name": "heorot", "books": []}));
                     }
                     if case.collision {
                         results.push(json!({"id": "ser_twin", "name": "dune", "books": []}));
@@ -600,6 +607,9 @@ mod tests {
                 }
                 ("PATCH", "/api/items/li_1/media") => {
                     let n = patches.fetch_add(1, SeqCst);
+                    if case.attach_fails && n == 0 {
+                        return Some((504, "timeout".into()));
+                    }
                     if case.restore_fails && n >= 1 {
                         return Some((500, "boom".into()));
                     }
@@ -693,6 +703,79 @@ mod tests {
         assert_eq!(r.skipped.len(), 1);
         assert_eq!(r.skipped[0].id, "ser_twin");
         assert_eq!(r.removed, vec!["ser_empty"]);
+    }
+
+    #[test]
+    fn prune_re_reads_and_restores_after_an_attach_error_that_landed() {
+        let case = PruneCase {
+            attach_fails: true,
+            ..Default::default()
+        };
+        let (r, calls) = run_prune(case, false);
+        assert_eq!(patch_bodies(&calls).len(), 2);
+        assert_eq!(r.host_issues.len(), 1);
+        assert!(r.host_issues[0]
+            .error
+            .contains("attaching empty series failed"));
+        assert_eq!(r.removed, vec!["ser_empty"]);
+    }
+
+    #[test]
+    fn prune_reports_empty_case_variants_as_a_pair() {
+        let case = PruneCase {
+            case_pair: true,
+            ..Default::default()
+        };
+        let (r, calls) = run_prune(case, false);
+        assert!(patch_bodies(&calls).is_empty());
+        let mut ids: Vec<_> = r.skipped.iter().map(|f| f.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["ser_empty", "ser_lower"]);
+        assert!(r.skipped.iter().all(|f| f.error.contains("case-variant")));
+    }
+
+    #[test]
+    fn delete_fails_on_a_404_that_is_not_abs_item_missing() {
+        serve_with(
+            |_, _| Some((404, "Cannot GET /api/items/li_1".into())),
+            || {
+                let args = tools::DeleteArgs {
+                    name: "abs".into(),
+                    item_id: "li_1".into(),
+                    hard: false,
+                };
+                let e = block(tools::delete_item(&abs(), args, false)).unwrap_err();
+                assert!(e.to_string().contains("HTTP 404"), "{e}");
+            },
+        );
+    }
+
+    #[test]
+    fn prune_rejects_a_non_book_library() {
+        serve(
+            vec![
+                (
+                    "/api/me",
+                    json!({"permissions": {"accessAllTags": true, "accessExplicitContent": true}}),
+                ),
+                (
+                    "/api/libraries/pod",
+                    json!({"id": "pod", "mediaType": "podcast"}),
+                ),
+            ],
+            || assert!(block(tools::prune_series(&abs(), Some("pod"), true)).is_err()),
+        );
+    }
+
+    #[test]
+    fn prune_continues_with_a_warning_when_permissions_are_unreadable() {
+        let case = PruneCase {
+            me_fails: true,
+            ..Default::default()
+        };
+        let (r, _) = run_prune(case, false);
+        assert_eq!(r.removed, vec!["ser_empty"]);
+        assert!(r.warnings[0].contains("could not read token permissions"));
     }
 
     #[test]

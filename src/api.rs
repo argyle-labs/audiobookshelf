@@ -107,8 +107,7 @@ impl Abs {
     pub async fn token_is_restricted(&self) -> Result<bool> {
         let me = self.get_json("/api/me", &[]).await?;
         let perms = &me["permissions"];
-        Ok(me["type"] != "root"
-            && (perms["accessAllTags"] == false || perms["accessExplicitContent"] == false))
+        Ok(perms["accessAllTags"] != true || perms["accessExplicitContent"] != true)
     }
 
     pub fn base_url(&self) -> &str {
@@ -123,7 +122,9 @@ impl Abs {
         let resp = req.send().await.map_err(|e| anyhow!("{label}: {e}"))?;
         let status = resp.status();
         let body = resp.text().await.map_err(|e| anyhow!("{label}: {e}"))?;
-        if status.as_u16() == 404 {
+        // ABS answers a missing item with a bare `Not Found`; other 404s (wrong base URL,
+        // proxy pages) are real errors.
+        if status.as_u16() == 404 && body == "Not Found" {
             return Err(NotFound(format!("{label}: HTTP 404 {}", error_excerpt(&body))).into());
         }
         if !status.is_success() {
@@ -228,14 +229,19 @@ impl Abs {
     }
 
     /// One page of items, for callers that need a few rather than the whole library.
-    pub async fn items_page(&self, library_id: &str, limit: usize) -> Result<Vec<Item>> {
+    pub async fn items_page(
+        &self,
+        library_id: &str,
+        limit: usize,
+        page: usize,
+    ) -> Result<Vec<Item>> {
         check_id(library_id)?;
         let v = self
             .get_json(
                 &format!("/api/libraries/{library_id}/items"),
                 &[
                     ("limit", limit.to_string()),
-                    ("page", "0".into()),
+                    ("page", page.to_string()),
                     ("minified", "1".into()),
                 ],
             )
