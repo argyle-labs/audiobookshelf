@@ -461,8 +461,8 @@ mod tests {
             item_id: "li_1".into(),
             title: None,
             authors: Some(vec![" Frank Herbert ".into(), "Kevin J. Anderson".into()]),
-            series: Some("Dune".into()),
-            sequence: Some("2".into()),
+            narrators: None,
+            series: Some(vec!["Dune #2".into()]),
             clear_series: false,
             asin: None,
             clear_asin: false,
@@ -492,6 +492,91 @@ mod tests {
             let r = block(tools::update_item(&abs(), update_args(), true)).unwrap();
             assert!(r.dry_run && !r.updated);
             assert!(r.series.is_some());
+        });
+        assert!(calls.iter().all(|c| c.0 == "GET"), "{calls:?}");
+    }
+
+    #[test]
+    fn delete_sends_hard_only_when_asked() {
+        let routes = |method: &str, path: &str| match (method, path) {
+            ("GET", p) if p.starts_with("/api/items/li_1?") => Some((
+                200,
+                json!({"id": "li_1", "libraryId": "lib", "media": {"metadata": {"title": "Dune"}}})
+                    .to_string(),
+            )),
+            ("DELETE", p) if p.starts_with("/api/items/li_1") => Some((200, String::new())),
+            _ => None,
+        };
+        let delete = |hard, dry_run| {
+            let args = tools::DeleteArgs {
+                name: "abs".into(),
+                item_id: "li_1".into(),
+                hard,
+            };
+            let r = block(tools::delete_item(&abs(), args, dry_run)).unwrap();
+            assert_eq!(r.deleted, !dry_run);
+        };
+        let calls = serve_with(routes, || delete(true, false));
+        assert_eq!(calls[1].0, "DELETE");
+        assert_eq!(calls[1].1, "/api/items/li_1?hard=1");
+        let calls = serve_with(routes, || delete(false, false));
+        assert_eq!(calls[1].1, "/api/items/li_1");
+        let calls = serve_with(routes, || delete(true, true));
+        assert!(calls.iter().all(|c| c.0 == "GET"), "{calls:?}");
+    }
+
+    #[test]
+    fn prune_detaches_each_empty_series_through_a_host_item() {
+        let routes = |method: &str, path: &str| {
+            let body = match (method, path) {
+                ("GET", "/api/libraries/lib") => json!({"id": "lib", "mediaType": "book"}),
+                ("GET", p) if p.starts_with("/api/libraries/lib/series") => {
+                    json!({"total": 2, "results": [
+                        {"id": "ser_empty", "name": "Heorot", "books": []},
+                        {"id": "ser_full", "name": "Dune", "books": [{}]}
+                    ]})
+                }
+                ("GET", p) if p.starts_with("/api/libraries/lib/items") => {
+                    json!({"total": 1, "results": [
+                        {"id": "li_1", "media": {"metadata": {"title": "Dune"}}}
+                    ]})
+                }
+                ("GET", p) if p.starts_with("/api/items/li_1?") => {
+                    json!({"id": "li_1", "libraryId": "lib",
+                    "media": {"metadata": {"title": "Dune", "series": [{"id": "ser_full", "name": "Dune", "sequence": "1"}]}}})
+                }
+                ("PATCH", "/api/items/li_1/media") => json!({"updated": true}),
+                _ => return None,
+            };
+            Some((200, body.to_string()))
+        };
+        let mut got = None;
+        let calls = serve_with(routes, || {
+            got = Some(block(tools::prune_series(&abs(), Some("lib"), false)).unwrap())
+        });
+        let r = got.unwrap();
+        assert_eq!(r.empty.len(), 1);
+        assert_eq!(r.removed, vec!["ser_empty"]);
+        assert!(r.failed.is_empty());
+        let patches: Vec<_> = calls
+            .iter()
+            .filter(|c| c.0 == "PATCH")
+            .map(|c| c.2.clone())
+            .collect();
+        assert_eq!(
+            patches,
+            vec![
+                json!({"metadata": {"series": [
+                    {"id": "ser_full", "name": "Dune", "sequence": "1"},
+                    {"name": "Heorot", "sequence": null}
+                ]}}),
+                json!({"metadata": {"series": [{"id": "ser_full", "name": "Dune", "sequence": "1"}]}}),
+            ]
+        );
+        let calls = serve_with(routes, || {
+            let r = block(tools::prune_series(&abs(), Some("lib"), true)).unwrap();
+            assert_eq!(r.empty.len(), 1);
+            assert!(r.removed.is_empty());
         });
         assert!(calls.iter().all(|c| c.0 == "GET"), "{calls:?}");
     }

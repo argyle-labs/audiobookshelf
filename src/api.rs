@@ -45,6 +45,11 @@ pub struct Item {
     pub asin: Option<String>,
     pub isbn: Option<String>,
     pub published_year: Option<String>,
+    pub is_missing: bool,
+    pub is_invalid: bool,
+    pub duration: Option<f64>,
+    pub audio_file_count: usize,
+    pub size: Option<u64>,
 }
 
 #[orca_struct]
@@ -73,6 +78,8 @@ pub struct MetadataPatch {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authors: Option<Vec<NameOnly>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub narrators: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub series: Option<Vec<SeriesEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -242,6 +249,19 @@ impl Abs {
         Ok(v["updated"].as_bool().unwrap_or(false))
     }
 
+    pub async fn delete_item(&self, item_id: &str, hard: bool) -> Result<()> {
+        check_id(item_id)?;
+        let path = if hard {
+            format!("/api/items/{item_id}?hard=1")
+        } else {
+            format!("/api/items/{item_id}")
+        };
+        let req = self.http.delete(self.url(&path));
+        self.send(format!("DELETE {path}"), req, false)
+            .await
+            .map(|_| ())
+    }
+
     pub async fn match_item(
         &self,
         item: &Item,
@@ -347,19 +367,25 @@ pub fn parse_series_name(joined: &str) -> Vec<SeriesEntry> {
         .split(", ")
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| match s.rsplit_once(" #") {
-            Some((name, seq)) if !seq.trim().is_empty() => SeriesEntry {
-                id: None,
-                name: name.trim().to_string(),
-                sequence: Some(seq.trim().to_string()),
-            },
-            _ => SeriesEntry {
-                id: None,
-                name: s.to_string(),
-                sequence: None,
-            },
-        })
+        .map(series_entry)
         .collect()
+}
+
+/// Parses `Name` or `Name #sequence`.
+pub fn series_entry(raw: &str) -> SeriesEntry {
+    let raw = raw.trim();
+    match raw.rsplit_once(" #") {
+        Some((name, seq)) if !seq.trim().is_empty() => SeriesEntry {
+            id: None,
+            name: name.trim().to_string(),
+            sequence: Some(seq.trim().to_string()),
+        },
+        _ => SeriesEntry {
+            id: None,
+            name: raw.to_string(),
+            sequence: None,
+        },
+    }
 }
 
 fn series_of(md: &Value) -> Vec<SeriesEntry> {
@@ -413,6 +439,13 @@ pub fn parse_item(i: &Value, library_id: &str) -> Item {
         asin: opt_str(&md["asin"]),
         isbn: opt_str(&md["isbn"]),
         published_year: opt_str(&md["publishedYear"]),
+        is_missing: i["isMissing"].as_bool().unwrap_or(false),
+        is_invalid: i["isInvalid"].as_bool().unwrap_or(false),
+        duration: i["media"]["duration"].as_f64(),
+        audio_file_count: i["media"]["numAudioFiles"]
+            .as_u64()
+            .map_or_else(|| arr(&i["media"]["audioFiles"]).len(), |n| n as usize),
+        size: i["size"].as_u64().or_else(|| i["media"]["size"].as_u64()),
     }
 }
 
@@ -501,6 +534,28 @@ mod tests {
         assert_eq!(it.authors, vec!["Frank Herbert"]);
         assert_eq!(it.series[0].sequence.as_deref(), Some("1"));
         assert_eq!(it.series[1].sequence, None);
+    }
+
+    #[test]
+    fn item_reads_health_and_file_stats_from_either_payload_shape() {
+        let minified = parse_item(
+            &json!({"id": "li_1", "isMissing": true, "isInvalid": false, "size": 2048,
+                "media": {"duration": 3600.5, "numAudioFiles": 3, "metadata": {"title": "A"}}}),
+            "lib",
+        );
+        assert!(minified.is_missing && !minified.is_invalid);
+        assert_eq!(minified.duration, Some(3600.5));
+        assert_eq!(minified.audio_file_count, 3);
+        assert_eq!(minified.size, Some(2048));
+        let expanded = parse_item(
+            &json!({"id": "li_2", "isInvalid": true,
+                "media": {"size": 10, "audioFiles": [{}, {}], "metadata": {"title": "B"}}}),
+            "lib",
+        );
+        assert!(!expanded.is_missing && expanded.is_invalid);
+        assert_eq!(expanded.duration, None);
+        assert_eq!(expanded.audio_file_count, 2);
+        assert_eq!(expanded.size, Some(10));
     }
 
     #[test]

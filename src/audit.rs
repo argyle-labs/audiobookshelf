@@ -119,6 +119,11 @@ mod tests {
             asin: asin.map(String::from),
             isbn: None,
             published_year: None,
+            is_missing: false,
+            is_invalid: false,
+            duration: None,
+            audio_file_count: 0,
+            size: None,
         }
     }
 

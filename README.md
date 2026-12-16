@@ -71,7 +71,7 @@ Back up the config/data volume(s) above — that's the whole service state (stop
 
 ## With orca
 
-orca drives this plugin through the single generic `service.*` surface — no per-plugin tools:
+orca drives this plugin through the generic `service.*` surface, plus the `audiobookshelf.*` library tools listed in [CAPABILITIES.md](CAPABILITIES.md):
 
 ```sh
 orca service.deploy audiobookshelf      # render + launch on any supported runtime
