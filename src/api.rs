@@ -20,6 +20,7 @@ pub struct Library {
     pub name: String,
     pub media_type: String,
     pub provider: String,
+    pub hide_single_book_series: bool,
 }
 
 #[orca_struct]
@@ -48,7 +49,7 @@ pub struct Item {
     pub is_missing: bool,
     pub is_invalid: bool,
     pub duration: Option<f64>,
-    pub audio_file_count: usize,
+    pub audio_file_count: Option<usize>,
     pub size: Option<u64>,
 }
 
@@ -101,6 +102,15 @@ impl Abs {
         })
     }
 
+    /// True when ABS filters series lists by tag or explicit-content permissions,
+    /// which hides series with no books.
+    pub async fn token_is_restricted(&self) -> Result<bool> {
+        let me = self.get_json("/api/me", &[]).await?;
+        let perms = &me["permissions"];
+        Ok(me["type"] != "root"
+            && (perms["accessAllTags"] == false || perms["accessExplicitContent"] == false))
+    }
+
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
@@ -113,6 +123,9 @@ impl Abs {
         let resp = req.send().await.map_err(|e| anyhow!("{label}: {e}"))?;
         let status = resp.status();
         let body = resp.text().await.map_err(|e| anyhow!("{label}: {e}"))?;
+        if status.as_u16() == 404 {
+            return Err(NotFound(format!("{label}: HTTP 404 {}", error_excerpt(&body))).into());
+        }
         if !status.is_success() {
             bail!("{label}: HTTP {} {}", status.as_u16(), error_excerpt(&body));
         }
@@ -214,6 +227,25 @@ impl Abs {
         Ok(parse_item(&v, &lib))
     }
 
+    /// One page of items, for callers that need a few rather than the whole library.
+    pub async fn items_page(&self, library_id: &str, limit: usize) -> Result<Vec<Item>> {
+        check_id(library_id)?;
+        let v = self
+            .get_json(
+                &format!("/api/libraries/{library_id}/items"),
+                &[
+                    ("limit", limit.to_string()),
+                    ("page", "0".into()),
+                    ("minified", "1".into()),
+                ],
+            )
+            .await?;
+        Ok(arr(&v["results"])
+            .iter()
+            .map(|i| parse_item(i, library_id))
+            .collect())
+    }
+
     pub async fn series(&self, library_id: &str) -> Result<Vec<Series>> {
         check_id(library_id)?;
         let path = format!("/api/libraries/{library_id}/series");
@@ -305,6 +337,21 @@ impl Abs {
     }
 }
 
+#[derive(Debug)]
+pub struct NotFound(String);
+
+impl std::fmt::Display for NotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotFound {}
+
+pub fn is_not_found(e: &plugin_toolkit::anyhow::Error) -> bool {
+    e.downcast_ref::<NotFound>().is_some()
+}
+
 const ERROR_EXCERPT: usize = 256;
 
 fn error_excerpt(body: &str) -> String {
@@ -371,14 +418,15 @@ pub fn parse_series_name(joined: &str) -> Vec<SeriesEntry> {
         .collect()
 }
 
-/// Parses `Name` or `Name #sequence`.
+/// Parses `Name` or `Name #sequence`. Splits on the last ` #` only when the rest is a
+/// valid sequence, so `Club #9 Stories` stays one name.
 pub fn series_entry(raw: &str) -> SeriesEntry {
     let raw = raw.trim();
     match raw.rsplit_once(" #") {
-        Some((name, seq)) if !seq.trim().is_empty() => SeriesEntry {
+        Some((name, seq)) if is_sequence(seq) => SeriesEntry {
             id: None,
             name: name.trim().to_string(),
-            sequence: Some(seq.trim().to_string()),
+            sequence: Some(seq.to_string()),
         },
         _ => SeriesEntry {
             id: None,
@@ -386,6 +434,12 @@ pub fn series_entry(raw: &str) -> SeriesEntry {
             sequence: None,
         },
     }
+}
+
+fn is_sequence(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
 
 fn series_of(md: &Value) -> Vec<SeriesEntry> {
@@ -418,6 +472,9 @@ fn parse_library(l: &Value) -> Library {
         name: str_of(&l["name"]),
         media_type: str_of(&l["mediaType"]),
         provider: str_of(&l["provider"]),
+        hide_single_book_series: l["settings"]["hideSingleBookSeries"]
+            .as_bool()
+            .unwrap_or(false),
     }
 }
 
@@ -442,10 +499,8 @@ pub fn parse_item(i: &Value, library_id: &str) -> Item {
         is_missing: i["isMissing"].as_bool().unwrap_or(false),
         is_invalid: i["isInvalid"].as_bool().unwrap_or(false),
         duration: i["media"]["duration"].as_f64(),
-        audio_file_count: i["media"]["numAudioFiles"]
-            .as_u64()
-            .map_or_else(|| arr(&i["media"]["audioFiles"]).len(), |n| n as usize),
-        size: i["size"].as_u64().or_else(|| i["media"]["size"].as_u64()),
+        audio_file_count: i["media"]["numAudioFiles"].as_u64().map(|n| n as usize),
+        size: i["size"].as_u64(),
     }
 }
 
@@ -537,25 +592,28 @@ mod tests {
     }
 
     #[test]
-    fn item_reads_health_and_file_stats_from_either_payload_shape() {
-        let minified = parse_item(
+    fn item_reads_health_and_file_stats() {
+        let it = parse_item(
             &json!({"id": "li_1", "isMissing": true, "isInvalid": false, "size": 2048,
-                "media": {"duration": 3600.5, "numAudioFiles": 3, "metadata": {"title": "A"}}}),
+                "media": {"duration": 3600.5, "numAudioFiles": 3, "size": 2000, "metadata": {"title": "A"}}}),
             "lib",
         );
-        assert!(minified.is_missing && !minified.is_invalid);
-        assert_eq!(minified.duration, Some(3600.5));
-        assert_eq!(minified.audio_file_count, 3);
-        assert_eq!(minified.size, Some(2048));
-        let expanded = parse_item(
-            &json!({"id": "li_2", "isInvalid": true,
-                "media": {"size": 10, "audioFiles": [{}, {}], "metadata": {"title": "B"}}}),
-            "lib",
-        );
-        assert!(!expanded.is_missing && expanded.is_invalid);
-        assert_eq!(expanded.duration, None);
-        assert_eq!(expanded.audio_file_count, 2);
-        assert_eq!(expanded.size, Some(10));
+        assert!(it.is_missing && !it.is_invalid);
+        assert_eq!(it.duration, Some(3600.5));
+        assert_eq!(it.audio_file_count, Some(3));
+        assert_eq!(it.size, Some(2048));
+        let bare = parse_item(&json!({"id": "li_2", "media": {"metadata": {}}}), "lib");
+        assert_eq!((bare.audio_file_count, bare.size), (None, None));
+    }
+
+    #[test]
+    fn series_entry_splits_only_on_a_trailing_sequence() {
+        let e = series_entry("Club #9 Stories");
+        assert_eq!((e.name.as_str(), e.sequence), ("Club #9 Stories", None));
+        let e = series_entry("Club #9 Stories #2.5");
+        assert_eq!(e.name, "Club #9 Stories");
+        assert_eq!(e.sequence.as_deref(), Some("2.5"));
+        assert_eq!(series_entry("Saga #1-3").sequence.as_deref(), Some("1-3"));
     }
 
     #[test]

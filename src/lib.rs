@@ -466,6 +466,8 @@ mod tests {
             clear_series: false,
             asin: None,
             clear_asin: false,
+            clear_authors: false,
+            clear_narrators: false,
         }
     }
 
@@ -496,89 +498,214 @@ mod tests {
         assert!(calls.iter().all(|c| c.0 == "GET"), "{calls:?}");
     }
 
-    #[test]
-    fn delete_sends_hard_only_when_asked() {
-        let routes = |method: &str, path: &str| match (method, path) {
+    fn delete_routes(gone: bool) -> impl Fn(&str, &str) -> Option<(u16, String)> {
+        move |method, path| match (method, path) {
+            _ if gone => None,
             ("GET", p) if p.starts_with("/api/items/li_1?") => Some((
                 200,
                 json!({"id": "li_1", "libraryId": "lib", "media": {"metadata": {"title": "Dune"}}})
                     .to_string(),
             )),
-            ("DELETE", p) if p.starts_with("/api/items/li_1") => Some((200, String::new())),
+            ("DELETE", p) if p.starts_with("/api/items/li_1") => Some((200, "OK".into())),
             _ => None,
-        };
-        let delete = |hard, dry_run| {
+        }
+    }
+
+    fn run_delete(gone: bool, hard: bool, dry_run: bool) -> (tools::DeleteReport, Vec<Call>) {
+        let mut got = None;
+        let calls = serve_with(delete_routes(gone), || {
             let args = tools::DeleteArgs {
                 name: "abs".into(),
                 item_id: "li_1".into(),
                 hard,
             };
-            let r = block(tools::delete_item(&abs(), args, dry_run)).unwrap();
-            assert_eq!(r.deleted, !dry_run);
-        };
-        let calls = serve_with(routes, || delete(true, false));
-        assert_eq!(calls[1].0, "DELETE");
-        assert_eq!(calls[1].1, "/api/items/li_1?hard=1");
-        let calls = serve_with(routes, || delete(false, false));
-        assert_eq!(calls[1].1, "/api/items/li_1");
-        let calls = serve_with(routes, || delete(true, true));
-        assert!(calls.iter().all(|c| c.0 == "GET"), "{calls:?}");
+            got = Some(block(tools::delete_item(&abs(), args, dry_run)).unwrap());
+        });
+        (got.unwrap(), calls)
+    }
+
+    fn deletes(calls: &[Call]) -> Vec<String> {
+        calls
+            .iter()
+            .filter(|c| c.0 == "DELETE")
+            .map(|c| c.1.clone())
+            .collect()
     }
 
     #[test]
-    fn prune_detaches_each_empty_series_through_a_host_item() {
-        let routes = |method: &str, path: &str| {
+    fn delete_sends_hard_only_when_asked() {
+        let (r, calls) = run_delete(false, true, false);
+        assert!(r.deleted && !r.already_gone);
+        assert_eq!(deletes(&calls), vec!["/api/items/li_1?hard=1"]);
+        let (_, calls) = run_delete(false, false, false);
+        assert_eq!(deletes(&calls), vec!["/api/items/li_1"]);
+        let (r, calls) = run_delete(false, true, true);
+        assert!(!r.deleted && r.before.is_some());
+        assert!(deletes(&calls).is_empty());
+    }
+
+    #[test]
+    fn delete_of_a_missing_item_is_a_no_op() {
+        let (r, calls) = run_delete(true, true, false);
+        assert!(r.already_gone && !r.deleted && r.before.is_none());
+        assert!(deletes(&calls).is_empty());
+    }
+
+    #[derive(Default, Clone, Copy)]
+    struct PruneCase {
+        hide_single: bool,
+        restricted: bool,
+        no_host: bool,
+        collision: bool,
+        restore_fails: bool,
+    }
+
+    fn prune_routes(case: PruneCase) -> impl Fn(&str, &str) -> Option<(u16, String)> {
+        let patches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        move |method, path| {
+            use std::sync::atomic::Ordering::SeqCst;
+            let attached = patches.load(SeqCst) == 1;
+            let detached = patches.load(SeqCst) >= 2 && !case.restore_fails;
             let body = match (method, path) {
-                ("GET", "/api/libraries/lib") => json!({"id": "lib", "mediaType": "book"}),
+                ("GET", "/api/me") => json!({"type": "user", "permissions": {
+                    "accessAllTags": !case.restricted, "accessExplicitContent": true
+                }}),
+                ("GET", "/api/libraries/lib") => json!({"id": "lib", "mediaType": "book",
+                    "settings": {"hideSingleBookSeries": case.hide_single}}),
                 ("GET", p) if p.starts_with("/api/libraries/lib/series") => {
-                    json!({"total": 2, "results": [
-                        {"id": "ser_empty", "name": "Heorot", "books": []},
-                        {"id": "ser_full", "name": "Dune", "books": [{}]}
-                    ]})
+                    let mut results =
+                        vec![json!({"id": "ser_full", "name": "Dune", "books": [{}]})];
+                    if !detached {
+                        results.push(json!({"id": "ser_empty", "name": "Heorot", "books": []}));
+                    }
+                    if case.collision {
+                        results.push(json!({"id": "ser_twin", "name": "dune", "books": []}));
+                    }
+                    json!({"total": results.len(), "results": results})
                 }
                 ("GET", p) if p.starts_with("/api/libraries/lib/items") => {
-                    json!({"total": 1, "results": [
-                        {"id": "li_1", "media": {"metadata": {"title": "Dune"}}}
+                    let series = if case.no_host { "Dune #1" } else { "" };
+                    json!({"total": 2, "results": [
+                        {"id": "li_sick", "isMissing": true, "media": {"metadata": {"title": "X"}}},
+                        {"id": "li_1", "media": {"metadata": {"title": "Y", "seriesName": series}}}
                     ]})
                 }
                 ("GET", p) if p.starts_with("/api/items/li_1?") => {
-                    json!({"id": "li_1", "libraryId": "lib",
-                    "media": {"metadata": {"title": "Dune", "series": [{"id": "ser_full", "name": "Dune", "sequence": "1"}]}}})
+                    let series = if attached {
+                        json!([{"id": "ser_empty", "name": "Heorot", "sequence": null}])
+                    } else {
+                        json!([])
+                    };
+                    json!({"id": "li_1", "libraryId": "lib", "media": {"metadata": {"title": "Y", "series": series}}})
                 }
-                ("PATCH", "/api/items/li_1/media") => json!({"updated": true}),
+                ("PATCH", "/api/items/li_1/media") => {
+                    let n = patches.fetch_add(1, SeqCst);
+                    if case.restore_fails && n >= 1 {
+                        return Some((500, "boom".into()));
+                    }
+                    json!({"updated": true})
+                }
                 _ => return None,
             };
             Some((200, body.to_string()))
-        };
+        }
+    }
+
+    fn run_prune(case: PruneCase, dry_run: bool) -> (tools::PruneReport, Vec<Call>) {
         let mut got = None;
-        let calls = serve_with(routes, || {
-            got = Some(block(tools::prune_series(&abs(), Some("lib"), false)).unwrap())
+        let calls = serve_with(prune_routes(case), || {
+            got = Some(block(tools::prune_series(&abs(), Some("lib"), dry_run)).unwrap())
         });
-        let r = got.unwrap();
-        assert_eq!(r.empty.len(), 1);
-        assert_eq!(r.removed, vec!["ser_empty"]);
-        assert!(r.failed.is_empty());
-        let patches: Vec<_> = calls
+        (got.unwrap(), calls)
+    }
+
+    fn patch_bodies(calls: &[Call]) -> Vec<serde_json::Value> {
+        calls
             .iter()
             .filter(|c| c.0 == "PATCH")
             .map(|c| c.2.clone())
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn prune_batches_attach_and_restore_on_a_healthy_host_and_verifies() {
+        let (r, calls) = run_prune(PruneCase::default(), false);
+        assert_eq!(r.empty.len(), 1);
+        assert_eq!(r.removed, vec!["ser_empty"]);
+        assert!(r.failed.is_empty() && r.host_issues.is_empty() && r.warnings.is_empty());
         assert_eq!(
-            patches,
+            patch_bodies(&calls),
             vec![
-                json!({"metadata": {"series": [
-                    {"id": "ser_full", "name": "Dune", "sequence": "1"},
-                    {"name": "Heorot", "sequence": null}
-                ]}}),
-                json!({"metadata": {"series": [{"id": "ser_full", "name": "Dune", "sequence": "1"}]}}),
+                json!({"metadata": {"series": [{"name": "Heorot", "sequence": null}]}}),
+                json!({"metadata": {"series": []}}),
             ]
         );
-        let calls = serve_with(routes, || {
-            let r = block(tools::prune_series(&abs(), Some("lib"), true)).unwrap();
-            assert_eq!(r.empty.len(), 1);
-            assert!(r.removed.is_empty());
-        });
-        assert!(calls.iter().all(|c| c.0 == "GET"), "{calls:?}");
+        assert!(calls.iter().all(|c| !c.1.contains("page=1")), "{calls:?}");
+    }
+
+    #[test]
+    fn prune_dry_run_writes_nothing() {
+        let (r, calls) = run_prune(PruneCase::default(), true);
+        assert_eq!(r.empty.len(), 1);
+        assert!(r.removed.is_empty());
+        assert!(patch_bodies(&calls).is_empty());
+    }
+
+    #[test]
+    fn prune_retries_a_failed_restore_and_reports_the_host() {
+        let case = PruneCase {
+            restore_fails: true,
+            ..Default::default()
+        };
+        let (r, calls) = run_prune(case, false);
+        assert_eq!(patch_bodies(&calls).len(), 3);
+        assert_eq!(r.host_issues.len(), 1);
+        assert!(
+            r.host_issues[0]
+                .error
+                .contains("host item li_1 left with series"),
+            "{:?}",
+            r.host_issues
+        );
+        assert!(r.removed.is_empty());
+        assert_eq!(r.failed[0].id, "ser_empty");
+    }
+
+    #[test]
+    fn prune_without_a_host_item_fails_each_series() {
+        let case = PruneCase {
+            no_host: true,
+            ..Default::default()
+        };
+        let (r, calls) = run_prune(case, false);
+        assert!(patch_bodies(&calls).is_empty());
+        assert_eq!(r.failed.len(), 1);
+        assert!(r.failed[0].error.contains("no healthy item"));
+    }
+
+    #[test]
+    fn prune_skips_case_insensitive_name_collisions() {
+        let case = PruneCase {
+            collision: true,
+            ..Default::default()
+        };
+        let (r, _) = run_prune(case, false);
+        assert_eq!(r.skipped.len(), 1);
+        assert_eq!(r.skipped[0].id, "ser_twin");
+        assert_eq!(r.removed, vec!["ser_empty"]);
+    }
+
+    #[test]
+    fn prune_warns_when_empty_series_are_hidden() {
+        let case = PruneCase {
+            hide_single: true,
+            restricted: true,
+            ..Default::default()
+        };
+        let (r, _) = run_prune(case, true);
+        assert_eq!(r.warnings.len(), 2, "{:?}", r.warnings);
+        assert!(r.warnings.iter().any(|w| w.contains("single-book")));
+        assert!(r.warnings.iter().any(|w| w.contains("permissions")));
     }
 
     #[test]

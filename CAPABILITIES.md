@@ -23,11 +23,11 @@ generic `service.*` surface plus the library tools below. Runtimes: **docker,pod
 |---|---|---|
 | `libraries.list` | read | Libraries with media type and metadata provider. |
 | `library.scan` | admin, execute-gated | Start a library scan. |
-| `items.list` | read | Items with title, authors, narrators, series + sequence, ASIN, ISBN, `is_missing`, `is_invalid`, `duration` (seconds), `audio_file_count` and `size` (bytes). |
+| `items.list` | read | Items with title, authors, narrators, series + sequence, ASIN, ISBN, `is_missing`, `is_invalid`, `duration` (seconds), `audio_file_count` and `size` (bytes, whole item folder). |
 | `series.list` | read | Series per library with book counts. |
-| `item.update` | admin, dryRun | Replace title, authors, narrators, series (one or more `Name #sequence` entries) or ASIN. |
-| `item.delete` | admin, dryRun | `DELETE /api/items/{id}`; `hard` also deletes the files on disk. |
+| `item.update` | admin, dryRun | Replace title, authors, narrators, series or ASIN; `clear_authors` / `clear_narrators` / `clear_series` / `clear_asin` empty them. Series is a list of `Name` or `Name #sequence` entries; the split is on the last ` #` only when what follows is a sequence (letters, digits, `.`, `-`), so `Club #9 Stories` is one name. Duplicate names (case-insensitive) are rejected. |
+| `item.delete` | admin, execute-gated, dryRun | `DELETE /api/items/{id}`; `hard` also deletes the files on disk. ABS returns success even when removing the files fails (it only logs it). An item that is already gone is a no-op (`already_gone`). |
 | `item.match` | admin, execute-gated | Match one item or a whole library against the provider. |
-| `series.prune` | admin, dryRun | Remove series with zero books. ABS has no series delete, so each one is attached to a host item and detached again, which triggers ABS's own empty-series removal. |
+| `series.prune` | admin, dryRun | Remove series with zero books. ABS has no series delete and drops a series when its last book leaves it, so one healthy item with no series hosts the detach: one PATCH adds every empty series by name, a second restores the host's series. The host's series end unchanged, but its `updatedAt` bumps and its metadata file is rewritten. Empty series whose name collides case-insensitively with another series are skipped. `removed` lists only ids that are gone when the series are re-listed. Empty series are hidden when the library's `hideSingleBookSeries` is on or the token is tag/explicit-restricted; both produce a warning. |
 | `series.audit` | read | Series/sequence drift against the provider. |
 | `series.gaps` | read | Missing, duplicate and unsequenced books per series. |
