@@ -11,5 +11,5 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
         .service(audiobookshelf::AudiobookshelfBackend::new("audiobookshelf"))
         .media(audiobookshelf::AbsMedia::served(MediaType::Audiobooks))
         .media(audiobookshelf::AbsMedia::served(MediaType::Podcasts))
-        .serve()
+        .serve(&plugin_toolkit::tool_registry::INVENTORY_DISPATCHER)
 }
