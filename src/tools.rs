@@ -1102,7 +1102,12 @@ mod tests {
 
     #[test]
     fn tools_declare_roles_and_gating() {
-        let role = |n| plugin_toolkit::dispatch::required_role(n);
+        let role = |n: &str| {
+            plugin_toolkit::tool_registry::registered_tools()
+                .iter()
+                .find(|t| t.name() == n)
+                .map(|t| t.required_role())
+        };
         for n in [
             "audiobookshelf.libraries.list",
             "audiobookshelf.items.list",
@@ -1121,7 +1126,11 @@ mod tests {
         ] {
             assert_eq!(role(n), Some("admin"), "{n}");
         }
-        let gated = plugin_toolkit::dispatch::execute_gated_names();
+        let gated = plugin_toolkit::tool_registry::registered_tools()
+            .iter()
+            .filter(|t| t.execute_gated())
+            .map(|t| t.name())
+            .collect::<Vec<_>>();
         assert!(gated.contains(&"audiobookshelf.library.scan"));
         assert!(gated.contains(&"audiobookshelf.item.match"));
         assert!(gated.contains(&"audiobookshelf.item.delete"));
