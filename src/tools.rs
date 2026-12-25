@@ -3,8 +3,6 @@ use plugin_toolkit::prelude::*;
 use crate::api::{self, Abs, Item, Library, MetadataPatch, NameOnly, Series, SeriesEntry};
 use crate::audit::{self, SeriesFinding};
 use crate::endpoint_db;
-use crate::gaps::{self, GapsSummary, SeriesGaps};
-use std::collections::BTreeMap;
 
 pub async fn connect(name: &str) -> Result<Abs> {
     let token = plugin_toolkit::secrets::resolve_scoped("audiobookshelf", name, "token")?;
@@ -55,90 +53,6 @@ pub struct EndpointArgs {
 )]
 async fn audiobookshelf_libraries_list(args: EndpointArgs, _ctx: &ToolCtx) -> Result<Vec<Library>> {
     connect(&args.name).await?.libraries().await
-}
-
-#[orca_struct(args)]
-pub struct ScanArgs {
-    #[orca(description = "Registered audiobookshelf endpoint name.")]
-    #[arg(long)]
-    pub name: String,
-    #[orca(description = "Library id.")]
-    #[arg(long)]
-    pub library_id: String,
-    #[orca(description = "Re-scan every file, not only changed ones.")]
-    #[arg(long)]
-    #[serde(default)]
-    pub force: bool,
-}
-
-#[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
-pub struct ScanReport {
-    pub library_id: String,
-    pub force: bool,
-    pub started: bool,
-}
-
-#[orca_tool(
-    id = "01a267f8-58ac-71df-aa6e-23f993c0f97a",
-    description = "Start a library scan (`POST /api/libraries/{id}/scan`). The scan runs in the background on the server.",
-    domain = "audiobookshelf",
-    verb = "library.scan",
-    role = "admin",
-    execute_gated = true
-)]
-async fn audiobookshelf_library_scan(args: ScanArgs, _ctx: &ToolCtx) -> Result<ScanReport> {
-    connect(&args.name)
-        .await?
-        .scan(&args.library_id, args.force)
-        .await?;
-    Ok(ScanReport {
-        library_id: args.library_id,
-        force: args.force,
-        started: true,
-    })
-}
-
-#[orca_struct(args)]
-pub struct ItemsArgs {
-    #[orca(description = "Registered audiobookshelf endpoint name.")]
-    #[arg(long)]
-    pub name: String,
-    #[orca(description = "Library id. Omitted, every book library.")]
-    #[arg(long)]
-    pub library_id: Option<String>,
-}
-
-#[orca_tool(
-    id = "01a267f8-58ac-722b-b656-cf40269eb582",
-    domain = "audiobookshelf",
-    verb = "items.list",
-    role = "read",
-    description = "List library items with title, authors, narrators, series + sequence, ASIN and ISBN. Omitting `library_id` covers every book library, which makes this the inventory read for ebook and audiobook parity."
-)]
-async fn audiobookshelf_items_list(args: ItemsArgs, _ctx: &ToolCtx) -> Result<Vec<Item>> {
-    let abs = connect(&args.name).await?;
-    let mut out = Vec::new();
-    for lib in book_libraries(&abs, args.library_id.as_deref()).await? {
-        out.extend(abs.items(&lib.id).await?);
-    }
-    Ok(out)
-}
-
-#[orca_tool(
-    id = "01a267f8-58ac-7414-b6b2-1228b4eb5aa2",
-    domain = "audiobookshelf",
-    verb = "series.list",
-    role = "read",
-    description = "List series per library with their book counts. Omitting `library_id` covers every book library."
-)]
-async fn audiobookshelf_series_list(args: ItemsArgs, _ctx: &ToolCtx) -> Result<Vec<Series>> {
-    let abs = connect(&args.name).await?;
-    let mut out = Vec::new();
-    for lib in book_libraries(&abs, args.library_id.as_deref()).await? {
-        out.extend(abs.series(&lib.id).await?);
-    }
-    Ok(out)
 }
 
 #[orca_struct(args)]
@@ -290,20 +204,6 @@ fn same_series(new: &[SeriesEntry], old: &[SeriesEntry]) -> bool {
         })
 }
 
-#[orca_tool(
-    id = "01a267f8-58ac-74bf-a869-b5180c59e94b",
-    description = "Update an item's title, authors, narrators, series (one or more, each with a sequence), and ASIN (`PATCH /api/items/{id}/media`). Fields left out are untouched; fields already matching are not sent. `dryRun` returns the change without writing.",
-    domain = "audiobookshelf",
-    verb = "item.update",
-    role = "admin",
-    execute_gated = false,
-    dry_run_aware = true
-)]
-async fn audiobookshelf_item_update(args: UpdateArgs, ctx: &ToolCtx) -> Result<UpdateReport> {
-    let abs = connect(&args.name).await?;
-    update_item(&abs, args, ctx.dry_run()).await
-}
-
 pub async fn update_item(abs: &Abs, args: UpdateArgs, dry_run: bool) -> Result<UpdateReport> {
     let before = abs.item(&args.item_id).await?;
     let patch = build_patch(&args, &before)?;
@@ -351,20 +251,6 @@ pub struct DeleteReport {
     pub before: Option<Item>,
     pub deleted: bool,
     pub already_gone: bool,
-}
-
-#[orca_tool(
-    id = "01a267f8-58ac-7c3e-9d41-6b2f0a8e7c15",
-    description = "Delete a library item (`DELETE /api/items/{id}`). `hard` also deletes its files from disk; audiobookshelf reports success even when removing the files fails (it only logs the error), so check the share after a hard delete. Series and authors left with no books are removed by audiobookshelf. An item that is already gone is a no-op. `dryRun` returns the item without deleting.",
-    domain = "audiobookshelf",
-    verb = "item.delete",
-    role = "admin",
-    execute_gated = true,
-    dry_run_aware = true
-)]
-async fn audiobookshelf_item_delete(args: DeleteArgs, ctx: &ToolCtx) -> Result<DeleteReport> {
-    let abs = connect(&args.name).await?;
-    delete_item(&abs, args, ctx.dry_run()).await
 }
 
 pub async fn delete_item(abs: &Abs, args: DeleteArgs, dry_run: bool) -> Result<DeleteReport> {
@@ -631,86 +517,6 @@ async fn detach_series(abs: &Abs, host: &Item, prunable: &[Series], report: &mut
 }
 
 #[orca_struct(args)]
-pub struct MatchArgs {
-    #[orca(description = "Registered audiobookshelf endpoint name.")]
-    #[arg(long)]
-    pub name: String,
-    #[orca(description = "Library item id, to match one item.")]
-    #[arg(long, conflicts_with = "library_id")]
-    pub item_id: Option<String>,
-    #[orca(description = "Library id, to match every item in it.")]
-    #[arg(long)]
-    pub library_id: Option<String>,
-    #[orca(description = "Metadata provider. Omitted, the library's configured provider.")]
-    #[arg(long)]
-    pub provider: Option<String>,
-    #[orca(description = "Overwrite existing details with the provider's (single item only).")]
-    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-    #[serde(default = "yes")]
-    pub override_details: bool,
-}
-
-fn yes() -> bool {
-    true
-}
-
-#[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
-pub struct MatchReport {
-    pub item_id: Option<String>,
-    pub library_id: String,
-    pub provider: String,
-    pub updated: bool,
-    pub started: bool,
-}
-
-#[orca_tool(
-    id = "01a267f8-58ac-7db8-b8c0-151cf52b5428",
-    description = "Match metadata against the provider (Audible by default) and apply it: one item (`POST /api/items/{id}/match`) or a whole library (`GET /api/libraries/{id}/matchall`, which runs in the background). Run `series.audit` first to see what would change.",
-    domain = "audiobookshelf",
-    verb = "item.match",
-    role = "admin",
-    execute_gated = true
-)]
-async fn audiobookshelf_item_match(args: MatchArgs, _ctx: &ToolCtx) -> Result<MatchReport> {
-    let abs = connect(&args.name).await?;
-    match (args.item_id, args.library_id) {
-        (Some(item_id), None) => {
-            let item = abs.item(&item_id).await?;
-            let provider = match args.provider {
-                Some(p) => p,
-                None => abs.library(&item.library_id).await?.provider,
-            };
-            let updated = abs
-                .match_item(&item, &provider, args.override_details)
-                .await?;
-            Ok(MatchReport {
-                item_id: Some(item_id),
-                library_id: item.library_id,
-                provider,
-                updated,
-                started: false,
-            })
-        }
-        (None, Some(library_id)) => {
-            if args.provider.is_some() {
-                bail!("a library match uses the library's provider; drop provider");
-            }
-            let lib = abs.library(&library_id).await?;
-            abs.match_library(&library_id).await?;
-            Ok(MatchReport {
-                item_id: None,
-                library_id,
-                provider: lib.provider,
-                updated: false,
-                started: true,
-            })
-        }
-        _ => bail!("pass exactly one of item_id or library_id"),
-    }
-}
-
-#[orca_struct(args)]
 pub struct AuditArgs {
     #[orca(description = "Registered audiobookshelf endpoint name.")]
     #[arg(long)]
@@ -794,90 +600,6 @@ async fn audiobookshelf_series_audit(args: AuditArgs, _ctx: &ToolCtx) -> Result<
     Ok(report)
 }
 
-#[orca_struct(args)]
-pub struct GapsArgs {
-    #[orca(description = "Registered audiobookshelf endpoint name.")]
-    #[arg(long)]
-    pub name: String,
-    #[orca(description = "Library id. Omitted, every book library.")]
-    #[arg(long)]
-    pub library_id: Option<String>,
-    #[orca(description = "Only series with gaps, duplicates or unsequenced books.")]
-    #[arg(long)]
-    #[serde(default)]
-    pub findings_only: bool,
-    #[orca(
-        description = "Skip this many series (after findings_only) before returning. Default 0."
-    )]
-    #[arg(long)]
-    #[serde(default)]
-    pub offset: usize,
-    #[orca(description = "Return at most this many series. Default 200, max 1000.")]
-    #[arg(long)]
-    pub limit: Option<usize>,
-}
-
-const GAPS_DEFAULT: usize = 200;
-const GAPS_MAX: usize = 1000;
-
-pub fn gaps_limit(limit: Option<usize>) -> Result<usize> {
-    match limit.unwrap_or(GAPS_DEFAULT) {
-        n if n > GAPS_MAX => bail!("limit {n} exceeds the maximum of {GAPS_MAX}"),
-        n => Ok(n),
-    }
-}
-
-#[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
-pub struct GapsReport {
-    pub summary: GapsSummary,
-    pub matched: usize,
-    pub truncated: bool,
-    pub series: Vec<SeriesGaps>,
-}
-
-pub async fn series_gaps(abs: &Abs, args: &GapsArgs) -> Result<GapsReport> {
-    let limit = gaps_limit(args.limit)?;
-    let libs = book_libraries(abs, args.library_id.as_deref()).await?;
-    let mut all = Vec::new();
-    for lib in &libs {
-        let ids: BTreeMap<String, String> = abs
-            .series(&lib.id)
-            .await?
-            .into_iter()
-            .map(|s| (s.name, s.id))
-            .collect();
-        for ((library_id, name), (item_id, books)) in gaps::group(&abs.items(&lib.id).await?) {
-            let id = item_id.or_else(|| ids.get(&name).filter(|id| !id.trim().is_empty()).cloned());
-            all.push(gaps::analyze(id.as_deref(), &name, &library_id, books));
-        }
-    }
-    let summary = gaps::summarize(libs.len(), &all);
-    if args.findings_only {
-        all.retain(SeriesGaps::has_findings);
-    }
-    let matched = all.len();
-    let series: Vec<SeriesGaps> = all.into_iter().skip(args.offset).take(limit).collect();
-    Ok(GapsReport {
-        summary,
-        matched,
-        truncated: args.offset.saturating_add(series.len()) < matched,
-        series,
-    })
-}
-
-#[orca_tool(
-    id = "01a267f8-58ac-7366-8225-e9f7cda3e67b",
-    domain = "audiobookshelf",
-    verb = "series.gaps",
-    role = "read",
-    description = "Read-only sequence audit per series: missing integer sequences between 1 (or the lowest, when past 5) and the highest, duplicate sequences, books with no sequence, and range sequences (`1-3`) as omnibus editions that cover their span. Decimal sequences are novellas, never gaps."
-)]
-async fn audiobookshelf_series_gaps(args: GapsArgs, _ctx: &ToolCtx) -> Result<GapsReport> {
-    let abs = connect(&args.name).await?;
-    series_gaps(&abs, &args).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -904,6 +626,7 @@ mod tests {
             duration: None,
             audio_file_count: None,
             size: None,
+            path: None,
         }
     }
 
@@ -1068,13 +791,6 @@ mod tests {
     }
 
     #[test]
-    fn gaps_limit_defaults_and_caps() {
-        assert_eq!(gaps_limit(None).unwrap(), 200);
-        assert_eq!(gaps_limit(Some(1000)).unwrap(), 1000);
-        assert!(gaps_limit(Some(1001)).is_err());
-    }
-
-    #[test]
     fn audit_limit_defaults_and_caps() {
         assert_eq!(audit_limit(None).unwrap(), 50);
         assert_eq!(audit_limit(Some(500)).unwrap(), 500);
@@ -1102,39 +818,33 @@ mod tests {
 
     #[test]
     fn tools_declare_roles_and_gating() {
-        let role = |n: &str| {
+        let mut sorted: Vec<&str> = plugin_toolkit::tool_registry::registered_tools()
+            .iter()
+            .map(|t| t.name())
+            .filter(|n| n.starts_with("audiobookshelf."))
+            .collect();
+        sorted.sort_unstable();
+        assert_eq!(
+            sorted,
+            vec![
+                "audiobookshelf.create",
+                "audiobookshelf.delete",
+                "audiobookshelf.detail",
+                "audiobookshelf.libraries.list",
+                "audiobookshelf.list",
+                "audiobookshelf.series.audit",
+                "audiobookshelf.series.prune",
+                "audiobookshelf.update",
+            ]
+        );
+        let tool = |n: &str| {
             plugin_toolkit::tool_registry::registered_tools()
                 .iter()
                 .find(|t| t.name() == n)
-                .map(|t| t.required_role())
+                .map(|t| (t.required_role(), t.execute_gated()))
         };
-        for n in [
-            "audiobookshelf.libraries.list",
-            "audiobookshelf.items.list",
-            "audiobookshelf.series.list",
-            "audiobookshelf.series.audit",
-            "audiobookshelf.series.gaps",
-        ] {
-            assert_eq!(role(n), Some("read"), "{n}");
-        }
-        for n in [
-            "audiobookshelf.library.scan",
-            "audiobookshelf.item.update",
-            "audiobookshelf.item.match",
-            "audiobookshelf.item.delete",
-            "audiobookshelf.series.prune",
-        ] {
-            assert_eq!(role(n), Some("admin"), "{n}");
-        }
-        let gated = plugin_toolkit::tool_registry::registered_tools()
-            .iter()
-            .filter(|t| t.execute_gated())
-            .map(|t| t.name())
-            .collect::<Vec<_>>();
-        assert!(gated.contains(&"audiobookshelf.library.scan"));
-        assert!(gated.contains(&"audiobookshelf.item.match"));
-        assert!(gated.contains(&"audiobookshelf.item.delete"));
-        assert!(gated.contains(&"audiobookshelf.series.prune"));
-        assert!(!gated.contains(&"audiobookshelf.item.update"));
+        assert_eq!(tool("audiobookshelf.libraries.list"), Some(("read", false)));
+        assert_eq!(tool("audiobookshelf.series.audit"), Some(("read", false)));
+        assert_eq!(tool("audiobookshelf.series.prune"), Some(("admin", true)));
     }
 }

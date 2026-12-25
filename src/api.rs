@@ -51,6 +51,7 @@ pub struct Item {
     pub duration: Option<f64>,
     pub audio_file_count: Option<usize>,
     pub size: Option<u64>,
+    pub path: Option<String>,
 }
 
 #[orca_struct]
@@ -253,6 +254,15 @@ impl Abs {
     }
 
     pub async fn series(&self, library_id: &str) -> Result<Vec<Series>> {
+        Ok(self
+            .series_with_books(library_id)
+            .await?
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect())
+    }
+
+    pub async fn series_with_books(&self, library_id: &str) -> Result<Vec<(Series, Vec<Item>)>> {
         check_id(library_id)?;
         let path = format!("/api/libraries/{library_id}/series");
         let mut out = Vec::new();
@@ -264,11 +274,19 @@ impl Abs {
                 )
                 .await?;
             let results = arr(&v["results"]);
-            out.extend(results.iter().map(|s| Series {
-                id: str_of(&s["id"]),
-                name: str_of(&s["name"]),
-                library_id: s["libraryId"].as_str().unwrap_or(library_id).to_string(),
-                book_count: arr(&s["books"]).len(),
+            out.extend(results.iter().map(|s| {
+                let lib = s["libraryId"].as_str().unwrap_or(library_id);
+                let books: Vec<Item> = arr(&s["books"])
+                    .iter()
+                    .map(|b| parse_item(b, lib))
+                    .collect();
+                let series = Series {
+                    id: str_of(&s["id"]),
+                    name: str_of(&s["name"]),
+                    library_id: lib.to_string(),
+                    book_count: books.len(),
+                };
+                (series, books)
             }));
             let total = v["total"].as_u64().unwrap_or(0) as usize;
             if results.len() < PAGE || out.len() >= total {
@@ -285,6 +303,15 @@ impl Abs {
             .send_json("PATCH", &format!("/api/items/{item_id}/media"), Some(body))
             .await?;
         Ok(v["updated"].as_bool().unwrap_or(false))
+    }
+
+    pub async fn scan_item(&self, item_id: &str) -> Result<()> {
+        check_id(item_id)?;
+        let path = format!("/api/items/{item_id}/scan");
+        let req = self.http.post(self.url(&path));
+        self.send(format!("POST {path}"), req, false)
+            .await
+            .map(|_| ())
     }
 
     pub async fn delete_item(&self, item_id: &str, hard: bool) -> Result<()> {
@@ -507,6 +534,7 @@ pub fn parse_item(i: &Value, library_id: &str) -> Item {
         duration: i["media"]["duration"].as_f64(),
         audio_file_count: i["media"]["numAudioFiles"].as_u64().map(|n| n as usize),
         size: i["size"].as_u64(),
+        path: opt_str(&i["path"]),
     }
 }
 
