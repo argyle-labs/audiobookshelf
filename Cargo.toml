@@ -19,7 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Pinned to orca#270 (feat/media-seam-verbs); flip to branch = "main" once it merges.
-plugin-toolkit = { git = "https://gitea.scottkey.me/argyle-labs/orca.git", branch = "feat/media-seam-verbs", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "delegated-http"] }
+plugin-toolkit = { git = "https://github.com/argyle-labs/orca", branch = "feat/media-seam-verbs", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "delegated-http"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt"] }
