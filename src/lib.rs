@@ -72,14 +72,16 @@ impl ServiceBackend for AudiobookshelfBackend {
 
 pub mod api;
 pub mod audit;
-pub mod gaps;
+pub mod seam;
 pub mod tools;
 
 use plugin_toolkit::clap;
 use plugin_toolkit::media::{
-    Capability, MediaBackend, MediaError, MediaIdentity, MediaType, MediaUnit, MediaUrl, SeriesRef,
-    Source, SourceKind,
+    Capability, Collection, CollectionQuery, DedupeRequest, LibraryState, MaintenanceReport,
+    MediaBackend, MediaError, MediaIdentity, MediaItem, MediaMutation, MediaType, MediaUnit,
+    MediaUrl, Metadata, MetadataSet, RescanTarget, ScanRequest, Scope, Source, SourceKind,
 };
+use seam::transport;
 
 #[plugin_toolkit::endpoint_resource(plugin = "audiobookshelf")]
 pub struct AudiobookshelfEndpoint {
@@ -122,7 +124,21 @@ impl MediaBackend for AbsMedia {
         self.media_type
     }
     fn capabilities(&self) -> Vec<Capability> {
-        vec![Capability::ServedBy, Capability::Url, Capability::Units]
+        vec![
+            Capability::ServedBy,
+            Capability::Url,
+            Capability::Units,
+            Capability::List,
+            Capability::LibraryRemove,
+            Capability::FixMatch,
+            Capability::Rescan,
+            Capability::Scan,
+            Capability::Collections,
+            Capability::Metadata,
+            Capability::LibraryState,
+            Capability::SeriesAudit,
+            Capability::Dedupe,
+        ]
     }
     fn endpoint(&self) -> String {
         String::new()
@@ -137,9 +153,73 @@ impl MediaBackend for AbsMedia {
 
     async fn units(&self) -> Result<Vec<MediaUnit>, MediaError> {
         let abs = self.connect().await?;
-        units(&abs, self.media_type)
+        units(&abs, self.media_type).await.map_err(transport)
+    }
+
+    async fn list(&self) -> Result<Vec<MediaItem>, MediaError> {
+        let abs = self.connect().await?;
+        seam::list(&abs, self.media_type).await.map_err(transport)
+    }
+
+    async fn library_remove(&self, item_id: &str) -> Result<MediaMutation, MediaError> {
+        let abs = self.connect().await?;
+        seam::library_remove(&abs, item_id).await.map_err(transport)
+    }
+
+    async fn fix_match(
+        &self,
+        item_id: &str,
+        target_ref: &str,
+    ) -> Result<MediaMutation, MediaError> {
+        let abs = self.connect().await?;
+        seam::fix_match(&abs, item_id, target_ref)
             .await
-            .map_err(|e| MediaError::Transport(format!("{e:#}")))
+            .map_err(transport)
+    }
+
+    async fn rescan(&self, target: &RescanTarget) -> Result<MediaMutation, MediaError> {
+        let abs = self.connect().await?;
+        seam::rescan(&abs, self.media_type, target)
+            .await
+            .map_err(transport)
+    }
+
+    async fn scan(&self, req: &ScanRequest) -> Result<MediaMutation, MediaError> {
+        let abs = self.connect().await?;
+        seam::scan(&abs, self.media_type, req)
+            .await
+            .map_err(transport)
+    }
+
+    async fn collection_get(&self, query: &CollectionQuery) -> Result<Vec<Collection>, MediaError> {
+        let abs = self.connect().await?;
+        seam::collection_get(&abs, self.media_type, query)
+            .await
+            .map_err(transport)
+    }
+
+    async fn metadata_get(&self, identity: &MediaIdentity) -> Result<Metadata, MediaError> {
+        let abs = self.connect().await?;
+        seam::metadata_get(&abs, self.media_type, identity).await
+    }
+
+    async fn metadata_set(&self, req: &MetadataSet) -> Result<MediaMutation, MediaError> {
+        let abs = self.connect().await?;
+        seam::metadata_set(&abs, self.media_type, req).await
+    }
+
+    async fn library_state(&self, scope: &Scope) -> Result<LibraryState, MediaError> {
+        let abs = self.connect().await?;
+        seam::library_state(&abs, self.media_type, scope)
+            .await
+            .map_err(transport)
+    }
+
+    async fn dedupe(&self, req: &DedupeRequest) -> Result<MaintenanceReport, MediaError> {
+        let abs = self.connect().await?;
+        seam::dedupe(&abs, self.media_type, req)
+            .await
+            .map_err(transport)
     }
 }
 
@@ -178,21 +258,7 @@ pub fn to_unit(base_url: &str, item: &api::Item, media_type: MediaType) -> Optio
     if item.title.is_empty() {
         return None;
     }
-    let mut identity = MediaIdentity {
-        title: item.title.clone(),
-        year: item.published_year.as_deref().and_then(|y| y.parse().ok()),
-        external_ids: Vec::new(),
-        series: item.series.first().map(|s| SeriesRef {
-            name: s.name.clone(),
-            sequence: s.sequence.clone(),
-        }),
-    };
-    if let Some(asin) = &item.asin {
-        identity = identity.with_external_id("asin", asin, media_type);
-    }
-    if let Some(isbn) = &item.isbn {
-        identity = identity.with_external_id("isbn", isbn, media_type);
-    }
+    let identity = seam::item_identity(item, media_type);
     Some(MediaUnit {
         media_type,
         identity,
@@ -214,6 +280,7 @@ pub fn to_unit(base_url: &str, item: &api::Item, media_type: MediaType) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plugin_toolkit::media::PathChange;
     use plugin_toolkit::serde_json::{self, json};
     use std::sync::{Arc, Mutex};
 
@@ -228,7 +295,21 @@ mod tests {
         let m = AbsMedia::served(MediaType::Audiobooks);
         assert_eq!(m.name(), "audiobookshelf");
         assert_eq!(m.media_type(), MediaType::Audiobooks);
-        for cap in [Capability::ServedBy, Capability::Url, Capability::Units] {
+        for cap in [
+            Capability::ServedBy,
+            Capability::Url,
+            Capability::Units,
+            Capability::List,
+            Capability::LibraryRemove,
+            Capability::FixMatch,
+            Capability::Rescan,
+            Capability::Scan,
+            Capability::Collections,
+            Capability::Metadata,
+            Capability::LibraryState,
+            Capability::SeriesAudit,
+            Capability::Dedupe,
+        ] {
             assert!(m.capabilities().contains(&cap), "missing {cap:?}");
         }
     }
@@ -884,93 +965,271 @@ mod tests {
         assert_eq!(*caps.lock().unwrap(), vec!["secret.op"]);
     }
 
-    #[test]
-    fn series_gaps_joins_series_ids_to_item_sequences() {
-        let mut got = None;
-        serve(
-            vec![
-                (
-                    "/api/libraries",
-                    json!({"libraries": [{"id": "lib", "mediaType": "book", "provider": "audible"}]}),
-                ),
-                (
-                    "/api/libraries/lib/series",
-                    json!({"total": 1, "results": [{"id": "ser_1", "name": "Bobiverse", "books": []}]}),
-                ),
-                (
-                    "/api/libraries/lib/items",
-                    json!({"total": 3, "results": [
-                        {"id": "li_1", "media": {"metadata": {"title": "A", "seriesName": "Bobiverse #1"}}},
-                        {"id": "li_3", "media": {"metadata": {"title": "C", "seriesName": "Bobiverse #3"}}},
-                        {"id": "li_x", "media": {"metadata": {"title": "X", "seriesName": "Solo #1"}}}
-                    ]}),
-                ),
-            ],
-            || {
-                let args = tools::GapsArgs {
-                    name: "abs".into(),
-                    library_id: None,
-                    findings_only: true,
-                    offset: 0,
-                    limit: None,
-                };
-                got = Some(block(tools::series_gaps(&abs(), &args)).unwrap());
-            },
-        );
-        let r = got.unwrap();
-        assert_eq!(r.summary.series, 2);
-        assert_eq!(r.summary.missing, 1);
-        assert_eq!(r.series.len(), 1);
-        assert_eq!(r.matched, 1);
-        assert!(!r.truncated);
-        assert_eq!(r.series[0].series_id.as_deref(), Some("ser_1"));
-        assert!(!r.series[0].unresolved_series);
-        assert_eq!(r.series[0].gaps, vec![gaps::SeqRange { from: 2, to: 2 }]);
+    fn library_routes(m: &str, p: &str) -> Option<(u16, String)> {
+        let body = match (m, p.split('?').next().unwrap()) {
+            ("GET", "/api/libraries") => json!({"libraries": [
+                {"id": "lib_books", "mediaType": "book", "provider": "audible"},
+                {"id": "lib_pods", "mediaType": "podcast"}
+            ]}),
+            ("GET", "/api/libraries/lib_books") => {
+                json!({"id": "lib_books", "mediaType": "book", "provider": "audible"})
+            }
+            ("GET", "/api/libraries/lib_books/items") => json!({"total": 3, "results": [
+                {"id": "li_a", "path": "/audiobooks/Bob/1", "size": 1000, "media": {"duration": 10.0, "numAudioFiles": 1,
+                    "metadata": {"title": "We Are Legion", "asin": "B01L08BJO6", "seriesName": "Bobiverse #1", "authorName": "Dennis E. Taylor"}}},
+                {"id": "li_b", "path": "/audiobooks/Bob/1 (mp3)", "size": 9000, "media": {"duration": 10.0, "numAudioFiles": 12,
+                    "metadata": {"title": "We Are Legion (mp3)", "seriesName": "Bobiverse #1"}}},
+                {"id": "li_c", "path": "/audiobooks/Bob/2", "isMissing": true, "media": {"metadata": {"title": "For We Are Many", "seriesName": "Bobiverse #3"}}}
+            ]}),
+            ("GET", "/api/items/li_a") => {
+                json!({"id": "li_a", "libraryId": "lib_books", "media": {"metadata": {
+                "title": "We Are Legion", "asin": "B01L08BJO6",
+                "authors": [{"name": "Dennis E. Taylor"}], "narrators": ["Ray Porter"],
+                "series": [{"id": "ser_b", "name": "Bobiverse", "sequence": "1"}]}}})
+            }
+            ("GET", "/api/items/li_b") => {
+                json!({"id": "li_b", "libraryId": "lib_books", "media": {"metadata": {"title": "We Are Legion (mp3)"}}})
+            }
+            ("GET", "/api/libraries/lib_books/series") => json!({"total": 1, "results": [
+                {"id": "ser_b", "name": "Bobiverse", "books": [
+                    {"id": "li_a", "media": {"metadata": {"title": "We Are Legion", "asin": "B01L08BJO6"}}}
+                ]}
+            ]}),
+            ("POST", "/api/items/li_a/match") | ("PATCH", "/api/items/li_a/media") => {
+                json!({"updated": true})
+            }
+            ("POST", _) | ("DELETE", _) => json!("OK"),
+            _ => return None,
+        };
+        Some((200, body.to_string()))
+    }
+
+    fn writes(calls: &[Call]) -> Vec<String> {
+        calls
+            .iter()
+            .filter(|(m, _, _)| m != "GET")
+            .map(|(m, p, _)| format!("{m} {p}"))
+            .collect()
+    }
+
+    fn run<T>(f: impl FnOnce(&api::Abs) -> T) -> (T, Vec<Call>) {
+        let mut out = None;
+        let calls = serve_with(library_routes, || out = Some(f(&abs())));
+        (out.unwrap(), calls)
+    }
+
+    fn asin(id: &str) -> MediaIdentity {
+        MediaIdentity {
+            title: String::new(),
+            year: None,
+            external_ids: vec![plugin_toolkit::media::ExternalId {
+                source: "asin".into(),
+                id: id.into(),
+            }],
+            series: None,
+        }
     }
 
     #[test]
-    fn series_gaps_prefers_item_series_id_and_flags_unresolved() {
-        let mut got = None;
-        serve(
-            vec![
-                (
-                    "/api/libraries",
-                    json!({"libraries": [{"id": "lib", "mediaType": "book", "provider": "audible"}]}),
-                ),
-                (
-                    "/api/libraries/lib/series",
-                    json!({"total": 1, "results": [{"id": "", "name": "Solo", "books": []}]}),
-                ),
-                (
-                    "/api/libraries/lib/items",
-                    json!({"total": 2, "results": [
-                        {"id": "li_1", "media": {"metadata": {"title": "A", "series": [{"id": "ser_b", "name": "Bobiverse", "sequence": "1"}]}}},
-                        {"id": "li_x", "media": {"metadata": {"title": "X", "seriesName": "Solo #1"}}}
-                    ]}),
-                ),
-            ],
-            || {
-                let args = tools::GapsArgs {
-                    name: "abs".into(),
-                    library_id: None,
-                    findings_only: false,
-                    offset: 0,
-                    limit: None,
-                };
-                got = Some(block(tools::series_gaps(&abs(), &args)).unwrap());
-            },
+    fn list_reports_items_of_the_type_with_path_and_health() {
+        let (items, _) = run(|a| block(seam::list(a, MediaType::Audiobooks)).unwrap());
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].path.as_deref(), Some("/audiobooks/Bob/1"));
+        assert_eq!(items[0].status, None);
+        assert_eq!(items[2].status.as_deref(), Some("missing"));
+    }
+
+    #[test]
+    fn library_state_scopes_by_identity() {
+        let (st, _) = run(|a| {
+            block(seam::library_state(
+                a,
+                MediaType::Audiobooks,
+                &Scope::Item(asin("b01l08bjo6")),
+            ))
+            .unwrap()
+        });
+        assert_eq!(st.item_count, 1);
+        assert_eq!(st.items[0].id.as_deref(), Some("li_a"));
+    }
+
+    #[test]
+    fn scan_all_starts_each_library_and_dry_run_writes_nothing() {
+        let req = |dry_run| ScanRequest {
+            scope: Scope::All,
+            dry_run,
+        };
+        let (_, calls) = run(|a| block(seam::scan(a, MediaType::Audiobooks, &req(true))).unwrap());
+        assert!(writes(&calls).is_empty());
+        let (_, calls) = run(|a| block(seam::scan(a, MediaType::Audiobooks, &req(false))).unwrap());
+        assert_eq!(writes(&calls), vec!["POST /api/libraries/lib_books/scan"]);
+    }
+
+    #[test]
+    fn scan_path_targets_the_items_under_it() {
+        let req = ScanRequest {
+            scope: Scope::Path("/audiobooks/Bob/2/".into()),
+            dry_run: false,
+        };
+        let (_, calls) = run(|a| block(seam::scan(a, MediaType::Audiobooks, &req)).unwrap());
+        assert_eq!(writes(&calls), vec!["POST /api/items/li_c/scan"]);
+    }
+
+    #[test]
+    fn rescan_locates_by_id_then_path_and_falls_back_for_new_paths() {
+        let target = |change, external_ids, new_path: Option<&str>| RescanTarget {
+            change,
+            external_ids,
+            old_path: None,
+            new_path: new_path.map(String::from),
+            title: None,
+        };
+        let ids = asin("B01L08BJO6").external_ids;
+        let (_, calls) = run(|a| {
+            block(seam::rescan(
+                a,
+                MediaType::Audiobooks,
+                &target(PathChange::Replaced, ids, None),
+            ))
+            .unwrap()
+        });
+        assert_eq!(writes(&calls), vec!["POST /api/items/li_a/scan"]);
+        let t = target(PathChange::Added, Vec::new(), Some("/audiobooks/New"));
+        let (_, calls) = run(|a| block(seam::rescan(a, MediaType::Audiobooks, &t)).unwrap());
+        assert_eq!(writes(&calls), vec!["POST /api/libraries/lib_books/scan"]);
+        let t = target(PathChange::Deleted, Vec::new(), None);
+        let (_, calls) = run(|a| block(seam::rescan(a, MediaType::Audiobooks, &t)).unwrap());
+        assert!(writes(&calls).is_empty());
+    }
+
+    #[test]
+    fn fix_match_pins_the_target_asin_and_uses_the_library_provider() {
+        let (m, calls) = run(|a| block(seam::fix_match(a, "li_a", "asin:b0abcdefgh")).unwrap());
+        assert!(m.ok);
+        let (_, _, body) = calls.iter().find(|(m, _, _)| m == "POST").unwrap();
+        assert_eq!(body["asin"], "B0ABCDEFGH");
+        assert_eq!(body["provider"], "audible");
+        assert_eq!(body["overrideDetails"], true);
+        let (r, _) = run(|a| block(seam::fix_match(a, "li_a", "nonsense")));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn library_remove_is_a_soft_delete() {
+        let (_, calls) = run(|a| block(seam::library_remove(a, "li_a")).unwrap());
+        assert_eq!(writes(&calls), vec!["DELETE /api/items/li_a"]);
+    }
+
+    #[test]
+    fn collection_get_returns_series_with_member_identities() {
+        let q = CollectionQuery {
+            id: None,
+            kind: None,
+        };
+        let (c, _) = run(|a| block(seam::collection_get(a, MediaType::Audiobooks, &q)).unwrap());
+        assert_eq!(c.len(), 1);
+        assert_eq!(
+            (c[0].id.as_str(), c[0].name.as_str()),
+            ("ser_b", "Bobiverse")
         );
-        let r = got.unwrap();
-        assert_eq!(r.series.len(), 2);
-        assert_eq!(r.series[0].name, "Bobiverse");
-        assert_eq!(r.series[0].series_id.as_deref(), Some("ser_b"));
-        assert!(!r.series[0].unresolved_series);
-        assert_eq!(r.series[1].name, "Solo");
-        assert_eq!(r.series[1].series_id, None);
-        assert!(r.series[1].unresolved_series);
-        let v = serde_json::to_value(&r.series[1]).unwrap();
-        assert_eq!(v["series_id"], serde_json::Value::Null);
-        assert_eq!(v["unresolved_series"], true);
-        assert!(v.as_object().unwrap().contains_key("series_id"));
+        assert_eq!(c[0].items[0].external_ids[0].id, "B01L08BJO6");
+        let q = CollectionQuery {
+            id: None,
+            kind: Some(plugin_toolkit::media::CollectionKind::Readlist),
+        };
+        let (c, calls) =
+            run(|a| block(seam::collection_get(a, MediaType::Audiobooks, &q)).unwrap());
+        assert!(c.is_empty() && calls.is_empty());
+    }
+
+    #[test]
+    fn metadata_get_maps_fields_by_identity() {
+        let (md, _) = run(|a| {
+            block(seam::metadata_get(
+                a,
+                MediaType::Audiobooks,
+                &asin("B01L08BJO6"),
+            ))
+            .unwrap()
+        });
+        assert_eq!(md.fields["id"], "li_a");
+        assert_eq!(md.fields["narrators"], "Ray Porter");
+        assert_eq!(md.fields["series"], "Bobiverse #1");
+        let mut by_title = asin("x");
+        by_title.external_ids.clear();
+        by_title.title = "no such book".into();
+        let (r, _) = run(|a| block(seam::metadata_get(a, MediaType::Audiobooks, &by_title)));
+        assert!(matches!(r, Err(MediaError::NotFound(_))));
+    }
+
+    #[test]
+    fn metadata_set_patches_mapped_keys_and_honours_dry_run() {
+        let req = |dry_run, key: &str, v: &str| MetadataSet {
+            metadata: Metadata {
+                identity: asin("B01L08BJO6"),
+                fields: [(key.to_string(), v.to_string())].into(),
+            },
+            dry_run,
+        };
+        let (m, calls) = run(|a| {
+            block(seam::metadata_set(
+                a,
+                MediaType::Audiobooks,
+                &req(true, "series", "Bobiverse #1, Saga #2"),
+            ))
+            .unwrap()
+        });
+        assert!(writes(&calls).is_empty());
+        assert!(m.message.unwrap().contains("would update"));
+        let (_, calls) = run(|a| {
+            block(seam::metadata_set(
+                a,
+                MediaType::Audiobooks,
+                &req(false, "narrators", ""),
+            ))
+            .unwrap()
+        });
+        let (_, p, body) = calls.iter().find(|(m, _, _)| m == "PATCH").unwrap();
+        assert_eq!(p, "/api/items/li_a/media");
+        assert_eq!(body["metadata"]["narrators"], json!([]));
+        let (r, _) = run(|a| {
+            block(seam::metadata_set(
+                a,
+                MediaType::Audiobooks,
+                &req(true, "genre", "x"),
+            ))
+        });
+        assert!(matches!(r, Err(MediaError::Other(_))));
+    }
+
+    #[test]
+    fn dedupe_keeps_the_single_file_copy_and_dry_run_deletes_nothing() {
+        let req = |dry_run| DedupeRequest {
+            scope: Scope::All,
+            dry_run,
+        };
+        let (r, calls) =
+            run(|a| block(seam::dedupe(a, MediaType::Audiobooks, &req(true))).unwrap());
+        assert!(!r.applied && writes(&calls).is_empty());
+        assert_eq!(r.changes.len(), 1);
+        assert!(r.changes[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .starts_with("li_b duplicates li_a"));
+        let (r, calls) =
+            run(|a| block(seam::dedupe(a, MediaType::Audiobooks, &req(false))).unwrap());
+        assert!(r.applied);
+        assert_eq!(writes(&calls), vec!["DELETE /api/items/li_b"]);
+    }
+
+    #[test]
+    fn default_series_audit_reads_series_sequence_from_units() {
+        let (u, _) = run(|a| block(units(a, MediaType::Audiobooks)).unwrap());
+        let req = plugin_toolkit::media::SeriesAuditRequest { series: None };
+        let r = plugin_toolkit::media::series_audit_from_units(&u, &req);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].series, "Bobiverse");
+        assert_eq!(r[0].missing_count, 1);
     }
 }

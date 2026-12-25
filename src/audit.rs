@@ -124,6 +124,7 @@ mod tests {
             duration: None,
             audio_file_count: None,
             size: None,
+            path: None,
         }
     }
 
