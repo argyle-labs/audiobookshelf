@@ -1,7 +1,7 @@
 use plugin_toolkit::media::{
     identity::canonicalize, Collection, CollectionKind, CollectionQuery, DedupeRequest,
     MaintenanceChange, MaintenanceReport, MediaError, MediaIdentity, MediaItem, MediaMutation,
-    MediaType, Metadata, MetadataSet, PathChange, RescanTarget, ScanRequest, Scope, SeriesRef,
+    MediaScanRequest, MediaType, Metadata, MetadataSet, PathChange, RescanTarget, Scope, SeriesRef,
 };
 use plugin_toolkit::media::{LibraryEntry, LibraryState};
 use plugin_toolkit::prelude::*;
@@ -187,7 +187,7 @@ async fn scan_libraries(abs: &Abs, libs: &[String], dry_run: bool) -> Result<Med
     Ok(mutation(format!("{verb} libraries {}", libs.join(", "))))
 }
 
-pub async fn scan(abs: &Abs, ty: MediaType, req: &ScanRequest) -> Result<MediaMutation> {
+pub async fn scan(abs: &Abs, ty: MediaType, req: &MediaScanRequest) -> Result<MediaMutation> {
     match &req.scope {
         Scope::All => {
             let ids: Vec<String> = libraries(abs, ty)

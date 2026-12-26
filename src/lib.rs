@@ -78,8 +78,8 @@ pub mod tools;
 use plugin_toolkit::clap;
 use plugin_toolkit::media::{
     Capability, Collection, CollectionQuery, DedupeRequest, LibraryState, MaintenanceReport,
-    MediaBackend, MediaError, MediaIdentity, MediaItem, MediaMutation, MediaType, MediaUnit,
-    MediaUrl, Metadata, MetadataSet, RescanTarget, ScanRequest, Scope, Source, SourceKind,
+    MediaBackend, MediaError, MediaIdentity, MediaItem, MediaMutation, MediaScanRequest, MediaType,
+    MediaUnit, MediaUrl, Metadata, MetadataSet, RescanTarget, Scope, Source, SourceKind,
 };
 use seam::transport;
 
@@ -184,7 +184,7 @@ impl MediaBackend for AbsMedia {
             .map_err(transport)
     }
 
-    async fn scan(&self, req: &ScanRequest) -> Result<MediaMutation, MediaError> {
+    async fn scan(&self, req: &MediaScanRequest) -> Result<MediaMutation, MediaError> {
         let abs = self.connect().await?;
         seam::scan(&abs, self.media_type, req)
             .await
@@ -1055,7 +1055,7 @@ mod tests {
 
     #[test]
     fn scan_all_starts_each_library_and_dry_run_writes_nothing() {
-        let req = |dry_run| ScanRequest {
+        let req = |dry_run| MediaScanRequest {
             scope: Scope::All,
             dry_run,
         };
@@ -1067,7 +1067,7 @@ mod tests {
 
     #[test]
     fn scan_path_targets_the_items_under_it() {
-        let req = ScanRequest {
+        let req = MediaScanRequest {
             scope: Scope::Path("/audiobooks/Bob/2/".into()),
             dry_run: false,
         };
