@@ -1,6 +1,5 @@
 plugin_toolkit::instrument::bootstrap!();
 
-#[allow(unused_imports)]
 use audiobookshelf::tools as _;
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
