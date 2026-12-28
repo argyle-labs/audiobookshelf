@@ -23,8 +23,8 @@ pub struct Library {
     pub hide_single_book_series: bool,
 }
 
-#[orca_struct]
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[orca_struct(eq)]
+#[derive(PartialOrd, Ord)]
 pub struct SeriesEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,

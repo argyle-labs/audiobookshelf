@@ -2,8 +2,7 @@ use plugin_toolkit::prelude::*;
 
 use crate::api::{Item, ProviderBook, SeriesEntry};
 
-#[orca_struct]
-#[derive(PartialEq, Eq)]
+#[orca_struct(eq)]
 pub enum SeriesDrift {
     NoProviderMatch,
     MissingSeries,
