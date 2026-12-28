@@ -31,7 +31,7 @@ async fn book_libraries(abs: &Abs, library_id: Option<&str>) -> Result<Vec<Libra
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct Failure {
     pub id: String,
     pub error: String,
@@ -98,7 +98,7 @@ pub struct UpdateArgs {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct UpdateReport {
     pub item_id: String,
     pub dry_run: bool,
@@ -243,7 +243,7 @@ pub struct DeleteArgs {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct DeleteReport {
     pub item_id: String,
     pub dry_run: bool,
@@ -292,7 +292,7 @@ pub struct PruneArgs {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct PruneReport {
     pub dry_run: bool,
     pub empty: Vec<Series>,
@@ -550,7 +550,7 @@ pub fn audit_limit(limit: Option<usize>) -> Result<usize> {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct AuditReport {
     pub checked: usize,
     pub findings: Vec<SeriesFinding>,

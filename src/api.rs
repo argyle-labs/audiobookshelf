@@ -14,7 +14,7 @@ pub struct Abs {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct Library {
     pub id: String,
     pub name: String,
@@ -24,7 +24,7 @@ pub struct Library {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub struct SeriesEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -33,7 +33,7 @@ pub struct SeriesEntry {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct Item {
     pub id: String,
     pub library_id: String,
@@ -55,7 +55,7 @@ pub struct Item {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct Series {
     pub id: String,
     pub name: String,
@@ -64,7 +64,7 @@ pub struct Series {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct ProviderBook {
     pub title: String,
     pub authors: Vec<String>,
