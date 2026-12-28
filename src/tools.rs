@@ -30,8 +30,7 @@ async fn book_libraries(abs: &Abs, library_id: Option<&str>) -> Result<Vec<Libra
         .collect())
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca_struct(partial_eq)]
 pub struct Failure {
     pub id: String,
     pub error: String,
@@ -97,8 +96,7 @@ pub struct UpdateArgs {
     pub clear_asin: bool,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca_struct(partial_eq)]
 pub struct UpdateReport {
     pub item_id: String,
     pub dry_run: bool,
@@ -242,8 +240,7 @@ pub struct DeleteArgs {
     pub hard: bool,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca_struct(partial_eq)]
 pub struct DeleteReport {
     pub item_id: String,
     pub dry_run: bool,
@@ -291,8 +288,7 @@ pub struct PruneArgs {
     pub library_id: Option<String>,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca_struct(partial_eq)]
 pub struct PruneReport {
     pub dry_run: bool,
     pub empty: Vec<Series>,
@@ -312,7 +308,6 @@ const HOST_PAGES: usize = 5;
     domain = "audiobookshelf",
     verb = "series.prune",
     role = "admin",
-    execute_gated = true,
     dry_run_aware = true
 )]
 async fn audiobookshelf_series_prune(args: PruneArgs, ctx: &ToolCtx) -> Result<PruneReport> {
@@ -549,8 +544,7 @@ pub fn audit_limit(limit: Option<usize>) -> Result<usize> {
     }
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca_struct(partial_eq)]
 pub struct AuditReport {
     pub checked: usize,
     pub findings: Vec<SeriesFinding>,
@@ -841,7 +835,7 @@ mod tests {
             plugin_toolkit::tool_registry::registered_tools()
                 .iter()
                 .find(|t| t.name() == n)
-                .map(|t| (t.required_role(), t.execute_gated()))
+                .map(|t| (t.required_role(), t.core_planned()))
         };
         assert_eq!(tool("audiobookshelf.libraries.list"), Some(("read", false)));
         assert_eq!(tool("audiobookshelf.series.audit"), Some(("read", false)));

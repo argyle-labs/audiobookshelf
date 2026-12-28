@@ -10,8 +10,7 @@ pub enum SeriesDrift {
     SequenceDiffers,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca_struct(partial_eq)]
 pub struct SeriesFinding {
     pub item_id: String,
     pub title: String,

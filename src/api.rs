@@ -1,10 +1,9 @@
-#![allow(clippy::disallowed_types)]
-
 use plugin_toolkit::api_client::ApiClientBuilder;
+use plugin_toolkit::json::UpstreamJson;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::progenitor_client::QueryParam;
 use plugin_toolkit::reqwest::{Client as HttpClient, RequestBuilder};
-use plugin_toolkit::serde_json::{self, Value};
+use plugin_toolkit::serde_json;
 
 const PAGE: usize = 500;
 
@@ -13,8 +12,7 @@ pub struct Abs {
     http: HttpClient,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca_struct(partial_eq)]
 pub struct Library {
     pub id: String,
     pub name: String,
@@ -23,8 +21,7 @@ pub struct Library {
     pub hide_single_book_series: bool,
 }
 
-#[orca_struct(eq)]
-#[derive(PartialOrd, Ord)]
+#[orca_struct(eq, ord)]
 pub struct SeriesEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -32,8 +29,7 @@ pub struct SeriesEntry {
     pub sequence: Option<String>,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca_struct(partial_eq)]
 pub struct Item {
     pub id: String,
     pub library_id: String,
@@ -54,8 +50,7 @@ pub struct Item {
     pub path: Option<String>,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca_struct(partial_eq)]
 pub struct Series {
     pub id: String,
     pub name: String,
@@ -63,8 +58,7 @@ pub struct Series {
     pub book_count: usize,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca_struct(partial_eq)]
 pub struct ProviderBook {
     pub title: String,
     pub authors: Vec<String>,
@@ -73,8 +67,7 @@ pub struct ProviderBook {
     pub isbn: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(default, eq, verbatim, serialize_only, no_schema)]
 pub struct MetadataPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -88,10 +81,27 @@ pub struct MetadataPatch {
     pub asin: Option<Option<String>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(crate = "plugin_toolkit::serde")]
+#[orca_struct(eq, verbatim, serialize_only, no_schema)]
 pub struct NameOnly {
     pub name: String,
+}
+
+#[orca_struct(verbatim, serialize_only, no_schema, no_clone)]
+struct MetadataBody<'a> {
+    metadata: &'a MetadataPatch,
+}
+
+#[orca_struct(serialize_only, no_schema)]
+struct MatchRequest {
+    provider: String,
+    override_details: bool,
+    override_cover: bool,
+    title: String,
+    author: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    asin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    isbn: Option<String>,
 }
 
 impl Abs {
@@ -119,7 +129,7 @@ impl Abs {
         format!("{}{}", self.base_url, path)
     }
 
-    async fn send(&self, label: String, req: RequestBuilder, write: bool) -> Result<Value> {
+    async fn send(&self, label: String, req: RequestBuilder, write: bool) -> Result<UpstreamJson> {
         let resp = req.send().await.map_err(|e| anyhow!("{label}: {e}"))?;
         let status = resp.status();
         let body = resp.text().await.map_err(|e| anyhow!("{label}: {e}"))?;
@@ -133,13 +143,13 @@ impl Abs {
         }
         match serde_json::from_str(&body) {
             Ok(v) => Ok(v),
-            Err(_) if !write && body.trim().is_empty() => Ok(Value::Null),
-            Err(_) if !write => Ok(Value::String(body)),
+            Err(_) if !write && body.trim().is_empty() => Ok(UpstreamJson::Null),
+            Err(_) if !write => Ok(UpstreamJson::String(body)),
             Err(_) => bail!("{label}: expected JSON, got {}", error_excerpt(&body)),
         }
     }
 
-    async fn get_json(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
+    async fn get_json(&self, path: &str, query: &[(&str, String)]) -> Result<UpstreamJson> {
         let req = query
             .iter()
             .fold(self.http.get(self.url(path)), |r, (k, v)| {
@@ -148,17 +158,19 @@ impl Abs {
         self.send(format!("GET {path}"), req, false).await
     }
 
-    async fn send_json(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+    async fn send_json<B: Serialize>(
+        &self,
+        method: &str,
+        path: &str,
+        body: &B,
+    ) -> Result<UpstreamJson> {
         let req = match method {
             "POST" => self.http.post(self.url(path)),
             "PATCH" => self.http.patch(self.url(path)),
             _ => bail!("unsupported method {method}"),
         };
-        let req = match body {
-            Some(b) => req.json(&b),
-            None => req,
-        };
-        self.send(format!("{method} {path}"), req, true).await
+        self.send(format!("{method} {path}"), req.json(body), true)
+            .await
     }
 
     pub async fn libraries(&self) -> Result<Vec<Library>> {
@@ -298,9 +310,9 @@ impl Abs {
 
     pub async fn update_metadata(&self, item_id: &str, patch: &MetadataPatch) -> Result<bool> {
         check_id(item_id)?;
-        let body = json!({ "metadata": patch });
+        let body = MetadataBody { metadata: patch };
         let v = self
-            .send_json("PATCH", &format!("/api/items/{item_id}/media"), Some(body))
+            .send_json("PATCH", &format!("/api/items/{item_id}/media"), &body)
             .await?;
         Ok(v["updated"].as_bool().unwrap_or(false))
     }
@@ -334,21 +346,17 @@ impl Abs {
         override_details: bool,
     ) -> Result<bool> {
         check_id(&item.id)?;
-        let mut body = json!({
-            "provider": provider,
-            "overrideDetails": override_details,
-            "overrideCover": false,
-            "title": item.title,
-            "author": item.authors.first().cloned().unwrap_or_default(),
-        });
-        if let Some(asin) = &item.asin {
-            body["asin"] = json!(asin);
-        }
-        if let Some(isbn) = &item.isbn {
-            body["isbn"] = json!(isbn);
-        }
+        let body = MatchRequest {
+            provider: provider.to_string(),
+            override_details,
+            override_cover: false,
+            title: item.title.clone(),
+            author: item.authors.first().cloned().unwrap_or_default(),
+            asin: item.asin.clone(),
+            isbn: item.isbn.clone(),
+        };
         let v = self
-            .send_json("POST", &format!("/api/items/{}/match", item.id), Some(body))
+            .send_json("POST", &format!("/api/items/{}/match", item.id), &body)
             .await?;
         Ok(v["updated"].as_bool().unwrap_or(false))
     }
@@ -406,23 +414,23 @@ pub fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn arr(v: &Value) -> &[Value] {
+fn arr(v: &UpstreamJson) -> &[UpstreamJson] {
     v.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 
-fn str_of(v: &Value) -> String {
+fn str_of(v: &UpstreamJson) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
-fn opt_str(v: &Value) -> Option<String> {
+fn opt_str(v: &UpstreamJson) -> Option<String> {
     match v {
-        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-        Value::Number(n) => Some(n.to_string()),
+        UpstreamJson::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        UpstreamJson::Number(n) => Some(n.to_string()),
         _ => None,
     }
 }
 
-fn names(list: &Value, joined: &Value) -> Vec<String> {
+fn names(list: &UpstreamJson, joined: &UpstreamJson) -> Vec<String> {
     let from_list: Vec<String> = arr(list)
         .iter()
         .filter_map(|a| opt_str(&a["name"]).or_else(|| opt_str(a)))
@@ -475,7 +483,7 @@ fn is_sequence(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
 
-fn series_of(md: &Value) -> Vec<SeriesEntry> {
+fn series_of(md: &UpstreamJson) -> Vec<SeriesEntry> {
     let list = arr(&md["series"]);
     if !list.is_empty() {
         return list
@@ -499,7 +507,7 @@ fn series_of(md: &Value) -> Vec<SeriesEntry> {
         .unwrap_or_default()
 }
 
-fn parse_library(l: &Value) -> Library {
+fn parse_library(l: &UpstreamJson) -> Library {
     Library {
         id: str_of(&l["id"]),
         name: str_of(&l["name"]),
@@ -511,7 +519,7 @@ fn parse_library(l: &Value) -> Library {
     }
 }
 
-pub fn parse_item(i: &Value, library_id: &str) -> Item {
+pub fn parse_item(i: &UpstreamJson, library_id: &str) -> Item {
     let md = &i["media"]["metadata"];
     Item {
         id: str_of(&i["id"]),
@@ -538,7 +546,7 @@ pub fn parse_item(i: &Value, library_id: &str) -> Item {
     }
 }
 
-pub fn parse_provider_book(b: &Value) -> ProviderBook {
+pub fn parse_provider_book(b: &UpstreamJson) -> ProviderBook {
     ProviderBook {
         title: str_of(&b["title"]),
         authors: b["author"]

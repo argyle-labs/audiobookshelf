@@ -1,5 +1,3 @@
-#![allow(clippy::disallowed_types)]
-
 use plugin_toolkit::service::{
     BoxFuture, Routes, Runtime, ServiceBackend, ServiceCapability, ServiceError, ServiceStatus,
     WorkloadSpec,
@@ -314,7 +312,7 @@ mod tests {
         }
     }
 
-    type Call = (String, String, serde_json::Value);
+    type Call = (String, String, plugin_toolkit::json::UpstreamJson);
 
     fn serve_with<F>(
         route: impl Fn(&str, &str) -> Option<(u16, String)> + 'static,
@@ -328,7 +326,7 @@ mod tests {
         plugin_toolkit::capsink::with_cap_sink(
             Box::new(move |cap: &str, req: &str| {
                 assert_eq!(cap, "http.request");
-                let req: serde_json::Value = serde_json::from_str(req).unwrap();
+                let req: plugin_toolkit::json::UpstreamJson = serde_json::from_str(req).unwrap();
                 let url = req["url"].as_str().unwrap().to_string();
                 let method = req["method"].as_str().unwrap().to_string();
                 let auth = req["headers"].as_array().unwrap().iter().any(|h| {
@@ -340,7 +338,8 @@ mod tests {
                     serde_json::from_value::<plugin_toolkit::abi::HttpRequest>(req.clone())
                         .unwrap()
                         .body;
-                let sent = serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
+                let sent = serde_json::from_slice(&raw)
+                    .unwrap_or(plugin_toolkit::json::UpstreamJson::Null);
                 let path = url.trim_start_matches("http://abs.test").to_string();
                 log.lock()
                     .unwrap()
@@ -362,7 +361,10 @@ mod tests {
         out
     }
 
-    fn serve<F>(routes: Vec<(&'static str, serde_json::Value)>, body: F) -> Vec<String>
+    fn serve<F>(
+        routes: Vec<(&'static str, plugin_toolkit::json::UpstreamJson)>,
+        body: F,
+    ) -> Vec<String>
     where
         F: FnOnce(),
     {
@@ -710,7 +712,7 @@ mod tests {
         (got.unwrap(), calls)
     }
 
-    fn patch_bodies(calls: &[Call]) -> Vec<serde_json::Value> {
+    fn patch_bodies(calls: &[Call]) -> Vec<plugin_toolkit::json::UpstreamJson> {
         calls
             .iter()
             .filter(|c| c.0 == "PATCH")
