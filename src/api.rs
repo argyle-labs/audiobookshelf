@@ -2,8 +2,8 @@ use plugin_toolkit::api_client::ApiClientBuilder;
 use plugin_toolkit::json::UpstreamJson;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::progenitor_client::QueryParam;
-use plugin_toolkit::secrets::Secret;
 use plugin_toolkit::reqwest::{Client as HttpClient, RequestBuilder};
+use plugin_toolkit::secrets::Secret;
 use plugin_toolkit::serde_json;
 
 const PAGE: usize = 500;
