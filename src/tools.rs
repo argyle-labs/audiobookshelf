@@ -8,7 +8,7 @@ pub async fn connect(name: &str) -> Result<Abs> {
     let token = plugin_toolkit::secrets::resolve_scoped("audiobookshelf", name, "token")?;
     let row = endpoint_db::require(name)?;
     let base_url = route::resolve_reachable(name, &row.routes, false).await?;
-    Abs::new(&base_url, token.expose_secret())
+    Abs::new(&base_url, &token)
 }
 
 async fn book_libraries(abs: &Abs, library_id: Option<&str>) -> Result<Vec<Library>> {

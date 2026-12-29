@@ -390,7 +390,11 @@ mod tests {
     }
 
     fn abs() -> api::Abs {
-        api::Abs::new("http://abs.test/", "tok").unwrap()
+        api::Abs::new(
+            "http://abs.test/",
+            &plugin_toolkit::secrets::Secret::new("tok".to_string()),
+        )
+        .unwrap()
     }
 
     #[test]
