@@ -2,6 +2,7 @@ use plugin_toolkit::api_client::ApiClientBuilder;
 use plugin_toolkit::json::UpstreamJson;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::progenitor_client::QueryParam;
+use plugin_toolkit::secrets::Secret;
 use plugin_toolkit::reqwest::{Client as HttpClient, RequestBuilder};
 use plugin_toolkit::serde_json;
 
@@ -105,8 +106,8 @@ struct MatchRequest {
 }
 
 impl Abs {
-    pub fn new(base_url: &str, token: &str) -> Result<Self> {
-        let http = ApiClientBuilder::new().bearer(token)?.build()?;
+    pub fn new(base_url: &str, token: &Secret<String>) -> Result<Self> {
+        let http = ApiClientBuilder::new().bearer(token).build()?;
         Ok(Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             http,
