@@ -1,5 +1,5 @@
 use plugin_toolkit::media::{
-    identity::canonicalize, Collection, CollectionKind, CollectionQuery, DedupeRequest,
+    identity::canonicalize, Collection, CollectionDelete, CollectionKind, CollectionQuery, DedupeRequest,
     MaintenanceChange, MaintenanceReport, MediaError, MediaIdentity, MediaItem, MediaMutation,
     MediaScanRequest, MediaType, Metadata, MetadataSet, PathChange, RescanTarget, Scope, SeriesRef,
 };
@@ -289,7 +289,6 @@ pub async fn fix_match(abs: &Abs, item_id: &str, target_ref: &str) -> Result<Med
 
 pub async fn library_remove(abs: &Abs, item_id: &str) -> Result<MediaMutation> {
     let args = DeleteArgs {
-        name: String::new(),
         item_id: item_id.to_string(),
         hard: false,
     };
@@ -379,7 +378,6 @@ fn split_list(v: &str) -> Vec<String> {
 /// An empty value clears the field.
 pub fn update_args(item_id: &str, fields: &BTreeMap<String, String>) -> Result<UpdateArgs> {
     let mut args = UpdateArgs {
-        name: String::new(),
         item_id: item_id.to_string(),
         title: None,
         authors: None,
@@ -555,4 +553,43 @@ pub async fn dedupe(abs: &Abs, ty: MediaType, req: &DedupeRequest) -> Result<Mai
         applied: !req.dry_run,
         changes,
     })
+}
+
+pub async fn collection_delete(
+    abs: &Abs,
+    ty: MediaType,
+    req: &CollectionDelete,
+) -> Result<MediaMutation, MediaError> {
+    for lib in libraries(abs, ty).await.map_err(transport)? {
+        let Some(series) = abs
+            .series(&lib.id)
+            .await
+            .map_err(transport)?
+            .into_iter()
+            .find(|s| s.id == req.id)
+        else {
+            continue;
+        };
+        if series.book_count > 0 {
+            return Err(MediaError::Other(format!(
+                "series {} still has {} books; audiobookshelf drops a series only once it is empty",
+                series.id, series.book_count
+            )));
+        }
+        let r = tools::prune_series(abs, Some(&lib.id), Some(&req.id), req.dry_run)
+            .await
+            .map_err(transport)?;
+        if let Some(f) = r.skipped.iter().chain(&r.failed).find(|f| f.id == req.id) {
+            return Err(MediaError::Other(f.error.clone()));
+        }
+        let mut notes = r.warnings;
+        notes.extend(r.host_issues.into_iter().map(|f| format!("{}: {}", f.id, f.error)));
+        let verb = if req.dry_run { "would remove" } else { "removed" };
+        let mut message = format!("{verb} empty series {}", req.id);
+        if !notes.is_empty() {
+            message = format!("{message} ({})", notes.join("; "));
+        }
+        return Ok(mutation(message));
+    }
+    Err(MediaError::NotFound(format!("series {}", req.id)))
 }

@@ -1,7 +1,4 @@
-use plugin_toolkit::service::{
-    BoxFuture, Routes, Runtime, ServiceBackend, ServiceCapability, ServiceError, ServiceStatus,
-    WorkloadSpec,
-};
+use plugin_toolkit::service::{Runtime, ServiceBackend, ServiceCapability};
 
 #[derive(Debug, Clone)]
 pub struct AudiobookshelfBackend {
@@ -40,54 +37,20 @@ impl ServiceBackend for AudiobookshelfBackend {
     fn data_paths(&self) -> Vec<String> {
         vec!["/config".to_string()]
     }
-
-    fn workload_spec<'a>(
-        &'a self,
-        _runtime: Runtime,
-        _instance: &'a str,
-        _routes: &'a Routes,
-    ) -> BoxFuture<'a, Result<WorkloadSpec, ServiceError>> {
-        Box::pin(async move { Err(ServiceError::unimplemented("audiobookshelf.workload_spec")) })
-    }
-
-    fn configure<'a>(
-        &'a self,
-        _instance: &'a str,
-        _routes: &'a Routes,
-        _config: &'a str,
-    ) -> BoxFuture<'a, Result<(), ServiceError>> {
-        Box::pin(async move { Err(ServiceError::unimplemented("audiobookshelf.configure")) })
-    }
-
-    fn status<'a>(
-        &'a self,
-        _instance: &'a str,
-        _routes: &'a Routes,
-    ) -> BoxFuture<'a, Result<ServiceStatus, ServiceError>> {
-        Box::pin(async move { Err(ServiceError::unimplemented("audiobookshelf.status")) })
-    }
 }
 
 pub mod api;
 pub mod audit;
+pub mod instance;
 pub mod seam;
 pub mod tools;
 
-use plugin_toolkit::clap;
 use plugin_toolkit::media::{
-    Capability, Collection, CollectionQuery, DedupeRequest, LibraryState, MaintenanceReport,
+    Capability, Collection, CollectionDelete, CollectionQuery, DedupeRequest, LibraryState, MaintenanceReport,
     MediaBackend, MediaError, MediaIdentity, MediaItem, MediaMutation, MediaScanRequest, MediaType,
     MediaUnit, MediaUrl, Metadata, MetadataSet, RescanTarget, Scope, Source, SourceKind,
 };
 use seam::transport;
-
-#[plugin_toolkit::endpoint_resource(plugin = "audiobookshelf")]
-pub struct AudiobookshelfEndpoint {
-    pub name: String,
-    #[secret]
-    pub token: String,
-    pub enabled: bool,
-}
 
 #[derive(Debug, Clone)]
 pub struct AbsMedia {
@@ -99,21 +62,12 @@ impl AbsMedia {
         Self { media_type }
     }
 
-    async fn connect(&self) -> Result<api::Abs, MediaError> {
-        let rows = endpoint_db::list()
-            .map_err(|e| MediaError::Transport(format!("read endpoints: {e}")))?;
-        let ep = rows
-            .into_iter()
-            .filter(|r| r.enabled)
-            .min_by(|a, b| a.name.cmp(&b.name))
-            .ok_or_else(|| MediaError::NotFound("no enabled audiobookshelf endpoint".into()))?;
-        tools::connect(&ep.name)
-            .await
-            .map_err(|e| MediaError::Transport(format!("{e:#}")))
+    fn connect(&self) -> Result<api::Abs, MediaError> {
+        instance::connect().map_err(transport)
     }
 }
 
-#[plugin_toolkit::orca_async]
+#[plugin_toolkit::prelude::orca::seam]
 impl MediaBackend for AbsMedia {
     fn name(&self) -> &str {
         "audiobookshelf"
@@ -144,23 +98,23 @@ impl MediaBackend for AbsMedia {
 
     async fn url(&self) -> Result<MediaUrl, MediaError> {
         Ok(MediaUrl {
-            primary: self.connect().await?.base_url().to_string(),
+            primary: self.connect()?.base_url().to_string(),
             alternates: Vec::new(),
         })
     }
 
     async fn units(&self) -> Result<Vec<MediaUnit>, MediaError> {
-        let abs = self.connect().await?;
+        let abs = self.connect()?;
         units(&abs, self.media_type).await.map_err(transport)
     }
 
     async fn list(&self) -> Result<Vec<MediaItem>, MediaError> {
-        let abs = self.connect().await?;
+        let abs = self.connect()?;
         seam::list(&abs, self.media_type).await.map_err(transport)
     }
 
     async fn library_remove(&self, item_id: &str) -> Result<MediaMutation, MediaError> {
-        let abs = self.connect().await?;
+        let abs = self.connect()?;
         seam::library_remove(&abs, item_id).await.map_err(transport)
     }
 
@@ -169,52 +123,60 @@ impl MediaBackend for AbsMedia {
         item_id: &str,
         target_ref: &str,
     ) -> Result<MediaMutation, MediaError> {
-        let abs = self.connect().await?;
+        let abs = self.connect()?;
         seam::fix_match(&abs, item_id, target_ref)
             .await
             .map_err(transport)
     }
 
     async fn rescan(&self, target: &RescanTarget) -> Result<MediaMutation, MediaError> {
-        let abs = self.connect().await?;
+        let abs = self.connect()?;
         seam::rescan(&abs, self.media_type, target)
             .await
             .map_err(transport)
     }
 
     async fn scan(&self, req: &MediaScanRequest) -> Result<MediaMutation, MediaError> {
-        let abs = self.connect().await?;
+        let abs = self.connect()?;
         seam::scan(&abs, self.media_type, req)
             .await
             .map_err(transport)
     }
 
     async fn collection_get(&self, query: &CollectionQuery) -> Result<Vec<Collection>, MediaError> {
-        let abs = self.connect().await?;
+        let abs = self.connect()?;
         seam::collection_get(&abs, self.media_type, query)
             .await
             .map_err(transport)
     }
 
     async fn metadata_get(&self, identity: &MediaIdentity) -> Result<Metadata, MediaError> {
-        let abs = self.connect().await?;
+        let abs = self.connect()?;
         seam::metadata_get(&abs, self.media_type, identity).await
     }
 
     async fn metadata_set(&self, req: &MetadataSet) -> Result<MediaMutation, MediaError> {
-        let abs = self.connect().await?;
+        let abs = self.connect()?;
         seam::metadata_set(&abs, self.media_type, req).await
     }
 
     async fn library_state(&self, scope: &Scope) -> Result<LibraryState, MediaError> {
-        let abs = self.connect().await?;
+        let abs = self.connect()?;
         seam::library_state(&abs, self.media_type, scope)
             .await
             .map_err(transport)
     }
 
+    async fn collection_delete(
+        &self,
+        req: &CollectionDelete,
+    ) -> Result<MediaMutation, MediaError> {
+        let abs = self.connect()?;
+        seam::collection_delete(&abs, self.media_type, req).await
+    }
+
     async fn dedupe(&self, req: &DedupeRequest) -> Result<MaintenanceReport, MediaError> {
-        let abs = self.connect().await?;
+        let abs = self.connect()?;
         seam::dedupe(&abs, self.media_type, req)
             .await
             .map_err(transport)
@@ -544,7 +506,6 @@ mod tests {
 
     fn update_args() -> tools::UpdateArgs {
         tools::UpdateArgs {
-            name: "abs".into(),
             item_id: "li_1".into(),
             title: None,
             authors: Some(vec![" Frank Herbert ".into(), "Kevin J. Anderson".into()]),
@@ -602,8 +563,7 @@ mod tests {
         let mut got = None;
         let calls = serve_with(delete_routes(gone), || {
             let args = tools::DeleteArgs {
-                name: "abs".into(),
-                item_id: "li_1".into(),
+                    item_id: "li_1".into(),
                 hard,
             };
             got = Some(block(tools::delete_item(&abs(), args, dry_run)).unwrap());
@@ -661,6 +621,9 @@ mod tests {
                 ("GET", "/api/me") => json!({"type": "user", "permissions": {
                     "accessAllTags": !case.restricted, "accessExplicitContent": true
                 }}),
+                ("GET", "/api/libraries") => {
+                    json!({"libraries": [{"id": "lib", "mediaType": "book"}]})
+                }
                 ("GET", "/api/libraries/lib") => json!({"id": "lib", "mediaType": "book",
                     "settings": {"hideSingleBookSeries": case.hide_single}}),
                 ("GET", p) if p.starts_with("/api/libraries/lib/series") => {
@@ -711,7 +674,7 @@ mod tests {
     fn run_prune(case: PruneCase, dry_run: bool) -> (tools::PruneReport, Vec<Call>) {
         let mut got = None;
         let calls = serve_with(prune_routes(case), || {
-            got = Some(block(tools::prune_series(&abs(), Some("lib"), dry_run)).unwrap())
+            got = Some(block(tools::prune_series(&abs(), Some("lib"), None, dry_run)).unwrap())
         });
         (got.unwrap(), calls)
     }
@@ -738,6 +701,24 @@ mod tests {
             ]
         );
         assert!(calls.iter().all(|c| !c.1.contains("page=1")), "{calls:?}");
+    }
+
+    #[test]
+    fn collection_delete_prunes_one_empty_series() {
+        let mut got = None;
+        let calls = serve_with(prune_routes(PruneCase::default()), || {
+            let req = plugin_toolkit::media::CollectionDelete {
+                id: "ser_empty".into(),
+                dry_run: false,
+            };
+            got = Some(block(seam::collection_delete(
+                &abs(),
+                MediaType::Audiobooks,
+                &req,
+            )))
+        });
+        assert!(got.unwrap().unwrap().ok);
+        assert_eq!(patch_bodies(&calls).len(), 2);
     }
 
     #[test]
@@ -827,8 +808,7 @@ mod tests {
             |_, _| Some((404, "Cannot GET /api/items/li_1".into())),
             || {
                 let args = tools::DeleteArgs {
-                    name: "abs".into(),
-                    item_id: "li_1".into(),
+                            item_id: "li_1".into(),
                     hard: false,
                 };
                 let e = block(tools::delete_item(&abs(), args, false)).unwrap_err();
@@ -850,7 +830,7 @@ mod tests {
                     json!({"id": "pod", "mediaType": "podcast"}),
                 ),
             ],
-            || assert!(block(tools::prune_series(&abs(), Some("pod"), true)).is_err()),
+            || assert!(block(tools::prune_series(&abs(), Some("pod"), None, true)).is_err()),
         );
     }
 
@@ -947,28 +927,6 @@ mod tests {
                 assert!(!e.contains("supersecretvalue123"), "{e}");
             },
         );
-    }
-
-    #[test]
-    fn connect_fails_when_the_token_secret_is_missing() {
-        let caps = Arc::new(Mutex::new(Vec::new()));
-        let log = caps.clone();
-        let e = plugin_toolkit::capsink::with_cap_sink(
-            Box::new(move |cap: &str, _: &str| {
-                log.lock().unwrap().push(cap.to_string());
-                match cap {
-                    "secret.op" => Ok(serde_json::to_string(&plugin_toolkit::abi::SecretReply {
-                        value: None,
-                        found: false,
-                    })
-                    .unwrap()),
-                    _ => Err(format!("unexpected {cap}")),
-                }
-            }),
-            || block(tools::connect("abs")).err().unwrap(),
-        );
-        assert!(format!("{e:#}").contains("audiobookshelf"), "{e:#}");
-        assert_eq!(*caps.lock().unwrap(), vec!["secret.op"]);
     }
 
     fn library_routes(m: &str, p: &str) -> Option<(u16, String)> {

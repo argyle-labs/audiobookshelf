@@ -13,7 +13,7 @@ pub struct Abs {
     http: HttpClient,
 }
 
-#[orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 pub struct Library {
     pub id: String,
     pub name: String,
@@ -22,7 +22,7 @@ pub struct Library {
     pub hide_single_book_series: bool,
 }
 
-#[orca_struct(eq, ord)]
+#[orca::object(eq, ord)]
 pub struct SeriesEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -30,7 +30,7 @@ pub struct SeriesEntry {
     pub sequence: Option<String>,
 }
 
-#[orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 pub struct Item {
     pub id: String,
     pub library_id: String,
@@ -51,7 +51,7 @@ pub struct Item {
     pub path: Option<String>,
 }
 
-#[orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 pub struct Series {
     pub id: String,
     pub name: String,
@@ -59,7 +59,7 @@ pub struct Series {
     pub book_count: usize,
 }
 
-#[orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 pub struct ProviderBook {
     pub title: String,
     pub authors: Vec<String>,
@@ -68,7 +68,7 @@ pub struct ProviderBook {
     pub isbn: Option<String>,
 }
 
-#[orca_struct(default, eq, verbatim, serialize_only, no_schema)]
+#[orca::object(default, eq, verbatim, serialize_only, no_schema)]
 pub struct MetadataPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -82,17 +82,17 @@ pub struct MetadataPatch {
     pub asin: Option<Option<String>>,
 }
 
-#[orca_struct(eq, verbatim, serialize_only, no_schema)]
+#[orca::object(eq, verbatim, serialize_only, no_schema)]
 pub struct NameOnly {
     pub name: String,
 }
 
-#[orca_struct(verbatim, serialize_only, no_schema, no_clone)]
+#[orca::object(verbatim, serialize_only, no_schema, no_clone)]
 struct MetadataBody<'a> {
     metadata: &'a MetadataPatch,
 }
 
-#[orca_struct(serialize_only, no_schema)]
+#[orca::object(serialize_only, no_schema)]
 struct MatchRequest {
     provider: String,
     override_details: bool,

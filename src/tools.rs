@@ -2,14 +2,7 @@ use plugin_toolkit::prelude::*;
 
 use crate::api::{self, Abs, Item, Library, MetadataPatch, NameOnly, Series, SeriesEntry};
 use crate::audit::{self, SeriesFinding};
-use crate::endpoint_db;
-
-pub async fn connect(name: &str) -> Result<Abs> {
-    let token = plugin_toolkit::secrets::resolve_scoped("audiobookshelf", name, "token")?;
-    let row = endpoint_db::require(name)?;
-    let base_url = route::resolve_reachable(name, &row.routes, false).await?;
-    Abs::new(&base_url, &token)
-}
+use crate::instance;
 
 async fn book_libraries(abs: &Abs, library_id: Option<&str>) -> Result<Vec<Library>> {
     if let Some(id) = library_id {
@@ -30,73 +23,42 @@ async fn book_libraries(abs: &Abs, library_id: Option<&str>) -> Result<Vec<Libra
         .collect())
 }
 
-#[orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 pub struct Failure {
     pub id: String,
     pub error: String,
 }
 
-#[orca_struct(args)]
-pub struct EndpointArgs {
-    #[orca(description = "Registered audiobookshelf endpoint name.")]
-    #[arg(long)]
-    pub name: String,
-}
-
-#[orca_tool(
-    id = "01a267f8-58ac-7def-a5a6-36d31f90e3a1",
-    domain = "audiobookshelf",
-    verb = "libraries.list",
-    role = "read",
-    description = "List libraries with media type and metadata provider."
-)]
-async fn audiobookshelf_libraries_list(args: EndpointArgs, _ctx: &ToolCtx) -> Result<Vec<Library>> {
-    connect(&args.name).await?.libraries().await
-}
-
-#[orca_struct(args)]
+#[orca::object]
 pub struct UpdateArgs {
-    #[orca(description = "Registered audiobookshelf endpoint name.")]
-    #[arg(long)]
-    pub name: String,
     #[orca(description = "Library item id.")]
-    #[arg(long)]
     pub item_id: String,
-    #[arg(long)]
     pub title: Option<String>,
     #[orca(description = "Replaces the author list. Comma-separated on the CLI.")]
-    #[arg(long, value_delimiter = ',')]
     pub authors: Option<Vec<String>>,
     #[orca(description = "Remove every author from the item.")]
-    #[arg(long, conflicts_with = "authors")]
     #[serde(default)]
     pub clear_authors: bool,
     #[orca(description = "Replaces the narrator list. Comma-separated on the CLI.")]
-    #[arg(long, value_delimiter = ',')]
     pub narrators: Option<Vec<String>>,
     #[orca(description = "Remove every narrator from the item.")]
-    #[arg(long, conflicts_with = "narrators")]
     #[serde(default)]
     pub clear_narrators: bool,
     #[orca(
         description = "Replaces the item's series list. Each entry is `Name` or `Name #sequence`; repeat the flag on the CLI."
     )]
-    #[arg(long)]
     pub series: Option<Vec<String>>,
     #[orca(description = "Remove every series from the item.")]
-    #[arg(long, conflicts_with = "series")]
     #[serde(default)]
     pub clear_series: bool,
     #[orca(description = "Audible ASIN (or ISBN-10) the provider matches this item by.")]
-    #[arg(long, conflicts_with = "clear_asin")]
     pub asin: Option<String>,
     #[orca(description = "Remove the item's ASIN.")]
-    #[arg(long)]
     #[serde(default)]
     pub clear_asin: bool,
 }
 
-#[orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 pub struct UpdateReport {
     pub item_id: String,
     pub dry_run: bool,
@@ -226,21 +188,16 @@ pub async fn update_item(abs: &Abs, args: UpdateArgs, dry_run: bool) -> Result<U
     })
 }
 
-#[orca_struct(args)]
+#[orca::object]
 pub struct DeleteArgs {
-    #[orca(description = "Registered audiobookshelf endpoint name.")]
-    #[arg(long)]
-    pub name: String,
     #[orca(description = "Library item id.")]
-    #[arg(long)]
     pub item_id: String,
     #[orca(description = "Also delete the item's files from disk.")]
-    #[arg(long)]
     #[serde(default)]
     pub hard: bool,
 }
 
-#[orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 pub struct DeleteReport {
     pub item_id: String,
     pub dry_run: bool,
@@ -278,17 +235,7 @@ pub async fn delete_item(abs: &Abs, args: DeleteArgs, dry_run: bool) -> Result<D
     Ok(report)
 }
 
-#[orca_struct(args)]
-pub struct PruneArgs {
-    #[orca(description = "Registered audiobookshelf endpoint name.")]
-    #[arg(long)]
-    pub name: String,
-    #[orca(description = "Library id. Omitted, every book library.")]
-    #[arg(long)]
-    pub library_id: Option<String>,
-}
-
-#[orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 pub struct PruneReport {
     pub dry_run: bool,
     pub empty: Vec<Series>,
@@ -302,22 +249,10 @@ pub struct PruneReport {
 const HOST_PAGE: usize = 25;
 const HOST_PAGES: usize = 5;
 
-#[orca_tool(
-    id = "01a267f8-58ac-7e82-a1f7-3d95c4b06e28",
-    description = "Remove series with zero books. Audiobookshelf has no series delete; it drops a series when its last book leaves it. So one healthy item with no series hosts the detach: one `PATCH /api/items/{id}/media` adds every empty series by name, a second restores the host's series. The host's series end where they started, but its updatedAt changes and its metadata file is rewritten. The host is re-read before each PATCH; an edit to it landing between that read and the PATCH can still be overwritten. Empty series whose name matches another series case-insensitively are skipped, since audiobookshelf resolves series by lowercased name; so are nameless ones. `removed` lists only ids the series list no longer returns; `host_issues` reports any host the detach could not put back. Empty series are invisible when the library hides single-book series or the token is tag/explicit-restricted; both are reported in `warnings`. Omitting `library_id` covers every book library. `dryRun` lists the empty series without writing.",
-    domain = "audiobookshelf",
-    verb = "series.prune",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn audiobookshelf_series_prune(args: PruneArgs, ctx: &ToolCtx) -> Result<PruneReport> {
-    let abs = connect(&args.name).await?;
-    prune_series(&abs, args.library_id.as_deref(), ctx.dry_run()).await
-}
-
 pub async fn prune_series(
     abs: &Abs,
     library_id: Option<&str>,
+    only: Option<&str>,
     dry_run: bool,
 ) -> Result<PruneReport> {
     let mut report = PruneReport {
@@ -345,7 +280,7 @@ pub async fn prune_series(
                 lib.id
             ));
         }
-        prune_library(abs, &lib, &mut report).await?;
+        prune_library(abs, &lib, only, &mut report).await?;
     }
     Ok(report)
 }
@@ -357,9 +292,18 @@ fn skip(report: &mut PruneReport, id: &str, why: String) {
     });
 }
 
-async fn prune_library(abs: &Abs, lib: &Library, report: &mut PruneReport) -> Result<()> {
+async fn prune_library(
+    abs: &Abs,
+    lib: &Library,
+    only: Option<&str>,
+    report: &mut PruneReport,
+) -> Result<()> {
     let all = abs.series(&lib.id).await?;
-    let empty: Vec<Series> = all.iter().filter(|s| s.book_count == 0).cloned().collect();
+    let empty: Vec<Series> = all
+        .iter()
+        .filter(|s| s.book_count == 0 && only.is_none_or(|id| id == s.id))
+        .cloned()
+        .collect();
     if empty.is_empty() {
         return Ok(());
     }
@@ -511,25 +455,18 @@ async fn detach_series(abs: &Abs, host: &Item, prunable: &[Series], report: &mut
     }
 }
 
-#[orca_struct(args)]
+#[orca::object]
 pub struct AuditArgs {
-    #[orca(description = "Registered audiobookshelf endpoint name.")]
-    #[arg(long)]
-    pub name: String,
     #[orca(description = "Library id. Omitted, every book library.")]
-    #[arg(long)]
     pub library_id: Option<String>,
     #[orca(description = "Audit only these item ids. Comma-separated on the CLI.")]
-    #[arg(long, value_delimiter = ',')]
     #[serde(default)]
     pub item_ids: Vec<String>,
     #[orca(
         description = "Stop after this many items (one provider lookup each). Default 50, max 500."
     )]
-    #[arg(long)]
     pub limit: Option<usize>,
     #[orca(description = "Include items the provider returned nothing for.")]
-    #[arg(long)]
     #[serde(default)]
     pub include_unmatched: bool,
 }
@@ -544,14 +481,14 @@ pub fn audit_limit(limit: Option<usize>) -> Result<usize> {
     }
 }
 
-#[orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 pub struct AuditReport {
     pub checked: usize,
     pub findings: Vec<SeriesFinding>,
     pub failed: Vec<Failure>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a267f8-58ac-7349-83d3-d8a7fea40e51",
     domain = "audiobookshelf",
     verb = "series.audit",
@@ -559,7 +496,7 @@ pub struct AuditReport {
     description = "Read-only series audit: look each item up with its library's metadata provider (`GET /api/search/books`, ASIN first) and report items whose series or sequence disagrees with the provider's. Writes nothing."
 )]
 async fn audiobookshelf_series_audit(args: AuditArgs, _ctx: &ToolCtx) -> Result<AuditReport> {
-    let abs = connect(&args.name).await?;
+    let abs = instance::connect()?;
     let mut report = AuditReport {
         checked: 0,
         findings: Vec::new(),
@@ -626,7 +563,6 @@ mod tests {
 
     fn args() -> UpdateArgs {
         UpdateArgs {
-            name: "abs".into(),
             item_id: "li_1".into(),
             title: None,
             authors: None,
